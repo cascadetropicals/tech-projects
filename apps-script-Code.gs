@@ -3792,7 +3792,7 @@ function pb_addProject(req) {
 var FEEDBACK_CONFIG = {
   tab: 'FEEDBACK',
   app: 'Tech Projects',
-  version: '86',             // update when the board version changes
+  version: '87',             // update when the board version changes
   language: 'en',
   mailTo: 'cttechsupportdev@gmail.com',
   maxChars: 500,             // longest free text kept
@@ -3829,13 +3829,13 @@ function pb_getFeedbackConfig() {
  * project cards. Read only, open to everyone who can open the board, cached 60 s.
  * Which card an app's answers belong to comes from the "Feedback Apps" tab
  * (App as in FEEDBACK column B | Project card as in the projects tab).
- * @return {{allowed:boolean, apps:Array, unmapped:Array, newTotal:number}}
+ * @return {{allowed:boolean, apps:Array, unmapped:Array}}
  */
 function pb_getFeedbackSummary() {
   var cache = CacheService.getScriptCache();
-  try { var hit = cache.get('fbsum_v1'); if (hit) return JSON.parse(hit); } catch (e) {}
+  try { var hit = cache.get('fbsum_v2'); if (hit) return JSON.parse(hit); } catch (e) {}
   var out = fbBuildSummary_();
-  try { var js = JSON.stringify(out); if (js.length < 90000) cache.put('fbsum_v1', js, 60); } catch (e) {}
+  try { var js = JSON.stringify(out); if (js.length < 90000) cache.put('fbsum_v2', js, 60); } catch (e) {}
   return out;
 }
 /** Drive file ids from a Photos cell (links, one per line). */
@@ -3850,7 +3850,7 @@ function fbPhotoIds_(cell) {
 function fbBuildSummary_() {
   var ss = ss_();
   var sh = ss.getSheetByName(FEEDBACK_CONFIG.tab);
-  var empty = { allowed: true, apps: [], unmapped: [], newTotal: 0 };
+  var empty = { allowed: true, apps: [], unmapped: [] };
   // Mapping: app -> project card (rows 5+ of "Feedback Apps").
   var map = {}, order = [];
   var msh = ss.getSheetByName('Feedback Apps');
@@ -3874,22 +3874,21 @@ function fbBuildSummary_() {
         row: i + 5, date: str_(r[0]), round: str_(r[4]), version: str_(r[2]), lang: str_(r[3]),
         q1: (q1 >= 1 && q1 <= 5) ? q1 : 0, q1n: str_(r[8]),
         q2id: str_(r[9]), q2: (q2 >= 1 && q2 <= 5) ? q2 : 0, q2n: str_(r[11]),
-        text: str_(r[12]), theme: str_(r[13]), status: str_(r[14]), reply: str_(r[15]),
-        linked: str_(r[16]), photos: fbPhotoIds_(r[17])
+        text: str_(r[12]), theme: str_(r[13]), photos: fbPhotoIds_(r[17])
       };
       if (!it.q1 && !it.q2 && !it.text && !it.q1n && !it.q2n && !it.photos.length) continue;
       if (!groups.hasOwnProperty(app)) { groups[app] = []; seenApps.push(app); }
       groups[app].push(it);
     }
   }
-  var newTotal = 0;
-  function isNew(it) { var s = it.status.toLowerCase(); return s === '' || s === 'new'; }
+  var tz = Session.getScriptTimeZone();
+  var cut = Utilities.formatDate(new Date(Date.now() - 30 * 86400000), tz, 'yyyy-MM-dd');
   function build(app) {
     var rows = groups[app];
-    var n = rows.length, sum = 0, cnt = 0, nw = 0, ph = 0, by = {};
+    var n = rows.length, sum = 0, cnt = 0, ph = 0, l30 = 0, last = '', dist = [0, 0, 0, 0, 0], by = {};
     rows.forEach(function (it) {
-      if (it.q1) { sum += it.q1; cnt++; }
-      if (isNew(it)) nw++;
+      if (it.q1) { sum += it.q1; cnt++; dist[it.q1 - 1]++; }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(it.date)) { if (it.date >= cut) l30++; if (it.date > last) last = it.date; }
       if (it.photos.length) ph++;
       if (it.round) { var m = by[it.round] || (by[it.round] = { round: it.round, s: 0, c: 0, n: 0 }); m.n++; if (it.q1) { m.s += it.q1; m.c++; } }
     });
@@ -3899,15 +3898,15 @@ function fbBuildSummary_() {
     var items = rows.slice().sort(function (a, b) { return (a.date < b.date ? 1 : a.date > b.date ? -1 : b.row - a.row); })
       .slice(0, 50).map(function (it) { var o = {}; for (var k in it) if (k !== 'round') o[k] = it[k]; return o; });
     return { app: app, project: map.hasOwnProperty(app) ? map[app] : '', n: n,
-             avgQ1: cnt ? Math.round(10 * sum / cnt) / 10 : 0, newCount: nw, withPhotos: ph, months: months, items: items };
+             avgQ1: cnt ? Math.round(10 * sum / cnt) / 10 : 0, withPhotos: ph, dist: dist, last30: l30, lastDate: last,
+             months: months, items: items };
   }
   var apps = [], unmapped = [];
   seenApps.forEach(function (a) {
     var b = build(a);
-    newTotal += b.newCount;
     if (map.hasOwnProperty(a)) apps.push(b); else unmapped.push(b);
   });
-  var res = empty; res.apps = apps; res.unmapped = unmapped; res.newTotal = newTotal;
+  var res = empty; res.apps = apps; res.unmapped = unmapped;
   return res;
 }
 /**
