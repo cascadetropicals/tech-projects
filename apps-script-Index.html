@@ -948,14 +948,12 @@ function ProjectCard({ p, steps, reqStat, fb, onOpenFeedback, notif, dragging, i
       type: "button", draggable: false,
       onClick: e => { e.stopPropagation(); onOpenFeedback && onOpenFeedback(fb.app); },
       onDragStart: e => { e.preventDefault(); e.stopPropagation(); },
-      title: `${fbNum(fb.n)} feedback answer${fb.n === 1 ? "" : "s"} for ${fb.app}` + (fb.avgQ1 ? `, ease of use ${fb.avgQ1.toFixed(1)} of 5` : "") + (fb.newCount ? `, ${fbNum(fb.newCount)} not handled yet` : "") + ". Click to open.",
+      title: `${fbNum(fb.n)} feedback answer${fb.n === 1 ? "" : "s"} for ${fb.app}` + (fb.avgQ1 ? `, ease of use ${fb.avgQ1.toFixed(1)} of 5` : "") + ". Click to open.",
       style: { marginTop: 4, display: "inline-flex", alignItems: "center", gap: 5, padding: "1px 8px", fontSize: 11, fontWeight: 500,
                color: "#555", background: "#fff", border: `1px solid ${C.border}`, borderRadius: 9999, lineHeight: "16px", cursor: "pointer" }
     },
       h(MessageCircle, { style: { width: 11, height: 11, flex: "none" } }), fbNum(fb.n),
-      fb.avgQ1 ? h("span", null, "\u00b7 \u2605 " + fb.avgQ1.toFixed(1)) : null,
-      fb.newCount ? h("span", { style: { display: "inline-flex", alignItems: "center", gap: 3, color: "#B35A00", fontWeight: 600 } },
-        h("span", { style: { width: 7, height: 7, borderRadius: 9999, background: "#E8871E", display: "inline-block" } }), fbNum(fb.newCount) + " new") : null
+      fb.avgQ1 ? h("span", null, "\u00b7 \u2605 " + fb.avgQ1.toFixed(1)) : null
     ) : null,
     notes ? h("div", {
       title: notes,
@@ -3774,26 +3772,36 @@ function ProgressModal({ projects, onOpen, onClose }) {
   );
 }
 
-/* ------------------------------------------------------ feedback dashboard */
+/* ------------------------------------------------------ feedback dashboard
+ * Display only: nobody works on feedback here, so there is no status, no "new"
+ * and no reply. It shows how people rate an app, how that is spread, how long
+ * ago the last answer came, and what they wrote. */
 
 const fbNum = n => Number(n || 0).toLocaleString("en-US");
-const fbDate = s => {                       // "2026-12-05" -> "Dec 5, 2026"
+const fbParse = s => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ""));
-  return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : String(s || "");
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+};
+const fbDate = s => {                       // "2026-12-05" -> "Dec 5, 2026"
+  const d = fbParse(s);
+  return d ? d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" }) : String(s || "");
+};
+const fbAgo = s => {                        // "2026-12-05" -> "2 days ago"
+  const d = fbParse(s);
+  if (!d) return "";
+  const t = new Date(), days = Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()) - d) / 86400000);
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 14) return days + " days ago";
+  if (days < 60) return Math.round(days / 7) + " weeks ago";
+  if (days < 730) return Math.round(days / 30.4) + " months ago";
+  return Math.round(days / 365) + " years ago";
 };
 const fbMonth = r => {                      // "2026-12" -> "Dec"
   const m = /^(\d{4})-(\d{2})$/.exec(String(r || ""));
   return m ? new Date(+m[1], +m[2] - 1, 1).toLocaleDateString("en-US", { month: "short" }) : String(r || "");
 };
-const FB_STATUS = {
-  new:     { bg: "#FDEBD3", fg: "#B35A00", label: "New" },
-  planned: { bg: "#DCEAF7", fg: "#245A8D", label: "Planned" },
-  done:    { bg: "#DDEFD0", fg: "#2F6218", label: "Done" }
-};
-function fbStatusSpec(s) {
-  const k = String(s || "").trim().toLowerCase();
-  return FB_STATUS[k || "new"] || { bg: "#EEEEEE", fg: "#555", label: String(s).trim() };
-}
+const FB_SMALL = 10;                        // below this many scored answers, say the average is only a first impression
 
 /** One feedback photo: Drive thumbnail, falling back to a data URL from the backend. */
 function FbPhoto({ id, onOpen }) {
@@ -3806,9 +3814,15 @@ function FbPhoto({ id, onOpen }) {
     gs("pb_getFeedbackPhoto", id).then(u => { if (u) setSrc(u); else setBad(true); }).catch(() => setBad(true));
   };
   return h("button", { type: "button", onClick: () => onOpen({ id, src }), title: "Click to enlarge",
-    style: { width: 84, height: 84, border: `1px solid ${C.border}`, borderRadius: 4, overflow: "hidden", background: C.band, padding: 0, flex: "none", cursor: "zoom-in" } },
+    style: { width: 96, height: 96, border: `1px solid ${C.border}`, borderRadius: 6, overflow: "hidden", background: C.band, padding: 0, flex: "none", cursor: "zoom-in" } },
     bad ? h("span", { style: { fontSize: 11, color: C.muted, padding: 4, display: "block" } }, "Picture could not load")
         : h("img", { src, alt: "Feedback picture", onError: fallback, style: { width: "100%", height: "100%", objectFit: "cover", display: "block" } }));
+}
+
+/** Thin horizontal meter: one hue, track in light gray. value 0..max */
+function FbMeter({ value, max, height = 8, title }) {
+  return h("div", { title, style: { flex: 1, minWidth: 0, height, background: "#EDEDED", borderRadius: height / 2, overflow: "hidden" } },
+    h("div", { style: { width: Math.max(value > 0 ? 3 : 0, 100 * value / (max || 1)) + "%", height: "100%", background: C.green, borderRadius: height / 2 } }));
 }
 
 function FeedbackDashboard({ sum, startApp, onClose }) {
@@ -3820,82 +3834,114 @@ function FeedbackDashboard({ sum, startApp, onClose }) {
   const [photo, setPhoto] = useState(null);
   const cur = all.find(a => a.app === app) || null;
   const goApp = a => { setApp(a); setTab("project"); };
-  const tile = (label, value, sub, warn) => h("div", { key: label, style: { flex: "1 1 120px", border: `1px solid ${C.borderLight}`, borderRadius: 4, padding: "8px 10px", background: "#fff" } },
-    h("div", { style: { fontSize: 11, color: C.muted, textTransform: "uppercase", letterSpacing: ".04em" } }, label),
-    h("div", { style: { fontSize: 22, fontWeight: 600, color: warn ? "#B35A00" : "#333", lineHeight: 1.2 } }, value),
-    sub ? h("div", { style: { fontSize: 11, color: C.muted } }, sub) : null);
-  const tabBtn = (id, label) => h("button", { key: id, type: "button", onClick: () => setTab(id),
+  const label = { fontSize: 11, color: C.muted, textTransform: "uppercase", letterSpacing: ".05em", fontWeight: 600 };
+  const empty = txt => h("div", { style: { padding: 28, textAlign: "center", fontSize: 13, color: C.muted } }, txt);
+  const tabBtn = (id, text) => h("button", { key: id, type: "button", onClick: () => setTab(id),
     style: { padding: "5px 12px", fontSize: 13, fontWeight: tab === id ? 600 : 400, color: tab === id ? C.greenDark : "#555",
-             background: "transparent", border: "none", borderBottom: `2px solid ${tab === id ? C.green : "transparent"}`, cursor: "pointer" } }, label);
+             background: "transparent", border: "none", borderBottom: `2px solid ${tab === id ? C.green : "transparent"}`, cursor: "pointer" } }, text);
+  const stars = v => {                       // "★★★★☆" for a 0..5 average, rounded to the nearest whole star
+    const k = Math.round(v || 0);
+    return "★".repeat(k) + "☆".repeat(5 - k);
+  };
 
-  const bars = a => {
+  /* ---- one app ------------------------------------------------------ */
+  const spread = a => {                      // how many gave 5, 4, 3, 2, 1
+    const d = a.dist || [0, 0, 0, 0, 0], top = Math.max.apply(null, d.concat([1]));
+    return h("div", { style: { flex: "1 1 220px", minWidth: 0 } },
+      h("div", { style: { ...label, marginBottom: 6 } }, "How people rated ease of use"),
+      [5, 4, 3, 2, 1].map(s => h("div", { key: s, title: `${fbNum(d[s - 1])} answer${d[s - 1] === 1 ? "" : "s"} gave ${s} of 5`,
+        style: { display: "flex", alignItems: "center", gap: 8, height: 20 } },
+        h("span", { style: { width: 28, fontSize: 12, color: "#555", flex: "none" } }, s + " ★"),
+        h(FbMeter, { value: d[s - 1], max: top }),
+        h("span", { style: { width: 44, textAlign: "right", fontSize: 12, color: "#555", flex: "none" } }, fbNum(d[s - 1])))));
+  };
+
+  const months = a => {                      // only worth drawing with two or more months
     const ms = a.months || [];
-    if (!ms.length) return null;
-    return h("div", { style: { marginTop: 12 } },
-      h("div", { style: { fontSize: 11, color: C.muted, textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 4 } }, "Ease of use by month (average of 5)"),
-      h("div", { style: { display: "flex", alignItems: "flex-end", gap: 10, height: 96, borderBottom: `1px solid ${C.border}`, padding: "0 4px" } },
-        ms.map(m => h("div", { key: m.round, title: `${fbMonth(m.round)} ${m.round.slice(0, 4)}: ${fbNum(m.n)} answer${m.n === 1 ? "" : "s"}`,
-          style: { flex: "1 1 0", maxWidth: 64, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%" } },
-          h("div", { style: { fontSize: 11, fontWeight: 600, color: "#333" } }, m.avg ? m.avg.toFixed(1) : "-"),
-          h("div", { style: { width: "100%", height: Math.max(3, Math.round(60 * (m.avg || 0) / 5)) + "px", background: C.green, borderRadius: "3px 3px 0 0", opacity: .85 } })))),
-      h("div", { style: { display: "flex", gap: 10, padding: "2px 4px" } },
-        ms.map(m => h("div", { key: m.round, style: { flex: "1 1 0", maxWidth: 64, textAlign: "center", fontSize: 11, color: C.muted } }, fbMonth(m.round)))));
+    if (ms.length < 2) return null;
+    return h("div", { style: { marginTop: 18 } },
+      h("div", { style: { ...label, marginBottom: 6 } }, "Average by month"),
+      h("div", { style: { display: "flex", alignItems: "flex-end", gap: 8, height: 92, borderBottom: `1px solid ${C.border}` } },
+        ms.map(m => h("div", { key: m.round, title: `${fbMonth(m.round)} ${m.round.slice(0, 4)}: average ${m.avg ? m.avg.toFixed(1) : "-"} from ${fbNum(m.n)} answer${m.n === 1 ? "" : "s"}`,
+          style: { flex: "1 1 0", maxWidth: 56, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", height: "100%" } },
+          h("div", { style: { fontSize: 11, fontWeight: 600, color: "#333", marginBottom: 2 } }, m.avg ? m.avg.toFixed(1) : "-"),
+          h("div", { style: { width: 16, height: Math.max(3, Math.round(58 * (m.avg || 0) / 5)) + "px", background: C.green, borderRadius: "4px 4px 0 0" } })))),
+      h("div", { style: { display: "flex", gap: 8, paddingTop: 3 } },
+        ms.map(m => h("div", { key: m.round, style: { flex: "1 1 0", maxWidth: 56, textAlign: "center", fontSize: 11, color: C.muted } }, fbMonth(m.round)))));
   };
 
-  const answer = (it, i) => {
-    const st = fbStatusSpec(it.status);
-    const scores = [it.q1 ? "ease " + it.q1 : "", it.q2 ? (it.q2id || "score") + " " + it.q2 : ""].filter(Boolean).join(" · ");
-    return h("div", { key: it.row + "-" + i, style: { border: `1px solid ${C.borderLight}`, borderRadius: 4, padding: "8px 10px", marginTop: 8, background: "#fff" } },
-      h("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12, color: C.muted } },
-        h(Chip, { spec: { bg: st.bg, fg: st.fg } }, st.label),
-        h("span", null, fbDate(it.date)),
-        it.version ? h("span", null, "· v" + it.version) : null,
-        scores ? h("b", { style: { color: "#444", fontWeight: 600 } }, scores) : null,
-        it.theme ? h("span", { style: { marginLeft: "auto" } }, it.theme) : null),
-      it.text ? h("div", { style: { fontSize: 13, color: "#333", marginTop: 4, whiteSpace: "pre-wrap", lineHeight: 1.45 } }, it.text) : null,
-      it.q1n ? h("div", { style: { fontSize: 12, color: "#555", marginTop: 3 } }, "Ease note: " + it.q1n) : null,
-      it.q2n ? h("div", { style: { fontSize: 12, color: "#555", marginTop: 3 } }, "Note: " + it.q2n) : null,
-      !it.text && !it.q1n && !it.q2n ? h("div", { style: { fontSize: 12, color: C.muted, marginTop: 3, fontStyle: "italic" } }, "Scores only, no comment.") : null,
-      (it.photos && it.photos.length) ? h("div", { style: { display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" } },
+  const scorePill = (name, v) => h("span", { key: name, style: { display: "inline-block", padding: "1px 8px", borderRadius: 9999, background: C.band, border: `1px solid ${C.borderLight}`, fontSize: 12, color: "#444" } },
+    name + " ", h("b", null, v + "/5"));
+
+  const comment = (it, i) => {
+    const words = [it.text, it.q1n && "Ease: " + it.q1n, it.q2n && (it.q2id || "Note") + ": " + it.q2n].filter(Boolean);
+    return h("div", { key: it.row + "-" + i, style: { borderLeft: `3px solid ${C.green}`, background: "#fff", border: `1px solid ${C.borderLight}`, borderLeftWidth: 3, borderLeftColor: C.green, borderRadius: 6, padding: "10px 14px", marginTop: 10 } },
+      words.map((w, k) => h("div", { key: k, style: { fontSize: 14, color: "#222", lineHeight: 1.5, whiteSpace: "pre-wrap", marginTop: k ? 4 : 0 } }, w)),
+      (it.photos && it.photos.length) ? h("div", { style: { display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" } },
         it.photos.map(id => h(FbPhoto, { key: id, id, onOpen: setPhoto }))) : null,
-      it.reply ? h("div", { style: { marginTop: 6, padding: "4px 8px", background: "#F4F9EE", border: "1px solid #B9D3A0", borderRadius: 4, fontSize: 12, color: "#333" } },
-        h("b", { style: { color: C.greenDark } }, "Reply shown in app: "), it.reply) : null,
-      it.linked ? h("div", { style: { marginTop: 4, fontSize: 12, color: C.muted } }, "Linked change: " + it.linked) : null);
+      h("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginTop: 8, fontSize: 12, color: C.muted } },
+        it.q1 ? scorePill("Ease", it.q1) : null,
+        it.q2 ? scorePill(it.q2id || "Score", it.q2) : null,
+        h("span", { title: fbDate(it.date) }, fbAgo(it.date) + " · " + fbDate(it.date)),
+        it.version ? h("span", null, "· v" + it.version) : null,
+        it.theme ? h("span", { style: { marginLeft: "auto" } }, it.theme) : null));
   };
 
-  const projectView = a => !a ? h("div", { style: { padding: 24, textAlign: "center", fontSize: 13, color: C.muted } }, "Pick an app on the All apps tab.")
-    : h("div", null,
-      h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } },
-        tile("Answers", fbNum(a.n), "all time"),
-        tile("Ease of use", a.avgQ1 ? a.avgQ1.toFixed(1) : "-", "average of 5"),
-        tile("With photos", fbNum(a.withPhotos), a.n ? Math.round(100 * a.withPhotos / a.n) + "% of answers" : ""),
-        tile("New", fbNum(a.newCount), "not handled yet", a.newCount > 0)),
-      bars(a),
-      !a.n ? h("div", { style: { padding: 24, textAlign: "center", fontSize: 13, color: C.muted } }, "No answers yet for this app. They show here as soon as people send them.")
-           : h("div", { style: { marginTop: 10 } },
-               h("div", { style: { fontSize: 11, color: C.muted, textTransform: "uppercase", letterSpacing: ".04em" } },
-                 a.n > a.items.length ? `Newest ${fbNum(a.items.length)} of ${fbNum(a.n)} answers` : `${fbNum(a.n)} answer${a.n === 1 ? "" : "s"}, newest first`),
-               a.items.map(answer)));
+  const projectView = a => {
+    if (!a) return empty("Pick an app on the All apps tab.");
+    if (!a.n) return empty("No answers yet for this app. They show here as soon as people send them.");
+    const withText = a.items.filter(it => it.text || it.q1n || it.q2n || (it.photos && it.photos.length));
+    const scoresOnly = a.items.length - withText.length;
+    const scored = (a.dist || []).reduce((s, v) => s + v, 0);
+    return h("div", null,
+      h("div", { style: { display: "flex", gap: 24, flexWrap: "wrap", alignItems: "flex-start", padding: "6px 4px 2px" } },
+        h("div", { style: { flex: "0 0 auto", minWidth: 150 } },
+          h("div", { style: label }, "Ease of use"),
+          h("div", { style: { display: "flex", alignItems: "baseline", gap: 6, lineHeight: 1 } },
+            h("span", { style: { fontSize: 56, fontWeight: 600, color: "#222", letterSpacing: "-.02em" } }, a.avgQ1 ? a.avgQ1.toFixed(1) : "-"),
+            h("span", { style: { fontSize: 16, color: C.muted } }, "/ 5")),
+          h("div", { style: { fontSize: 18, color: C.green, letterSpacing: 2, marginTop: 4 }, "aria-hidden": true }, stars(a.avgQ1)),
+          h("div", { style: { fontSize: 12, color: "#555", marginTop: 6 } }, `from ${fbNum(scored || a.n)} answer${(scored || a.n) === 1 ? "" : "s"}`)),
+        spread(a)),
+      (scored || a.n) < FB_SMALL ? h("div", { style: { margin: "10px 4px 0", padding: "6px 10px", background: C.band, borderRadius: 6, fontSize: 12, color: "#555" } },
+        `Only ${fbNum(scored || a.n)} answer${(scored || a.n) === 1 ? "" : "s"} so far, so the average is a first impression, not a trend. It gets more reliable as more people answer.`) : null,
+      h("div", { style: { display: "flex", gap: 18, flexWrap: "wrap", margin: "12px 4px 0", fontSize: 13, color: "#444" } },
+        h("span", null, h("b", null, fbNum(a.n)), " answer", a.n === 1 ? "" : "s", " in total"),
+        a.last30 !== undefined ? h("span", null, h("b", null, fbNum(a.last30)), " in the last 30 days") : null,
+        a.lastDate ? h("span", null, "latest ", h("b", null, fbAgo(a.lastDate))) : null,
+        a.withPhotos ? h("span", null, h("b", null, fbNum(a.withPhotos)), " with pictures") : null),
+      months(a),
+      h("div", { style: { ...label, marginTop: 20 } }, withText.length ? "What people wrote" + (a.n > a.items.length ? ` (newest ${fbNum(a.items.length)} of ${fbNum(a.n)} answers)` : "") : ""),
+      withText.map(comment),
+      !withText.length ? h("div", { style: { fontSize: 13, color: C.muted, marginTop: 8 } }, "Nobody has written a comment yet, only scores.") : null,
+      scoresOnly > 0 && withText.length ? h("div", { style: { fontSize: 12, color: C.muted, marginTop: 10 } }, `${fbNum(scoresOnly)} more answer${scoresOnly === 1 ? "" : "s"} with scores only, no comment.`) : null);
+  };
 
-  const allView = () => !all.length ? h("div", { style: { padding: 24, textAlign: "center", fontSize: 13, color: C.muted } }, "No feedback has been collected yet.")
-    : all.map(a => h("button", { key: a.app, type: "button", onClick: () => goApp(a.app),
-        style: { display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left", padding: "8px 6px", borderBottom: `1px solid ${C.borderLight}`, cursor: "pointer", background: "transparent" } },
-        h("div", { style: { minWidth: 0, flex: 1 } },
-          h("div", { style: { fontWeight: 600, fontSize: 14, color: "#333" } }, a.app),
-          h("div", { style: { fontSize: 12, color: C.muted } }, a.project ? "Card: " + a.project : "Not linked to a project card (add it on the Feedback Apps tab)")),
-        h("div", { style: { flex: "none", fontSize: 12, color: "#555", textAlign: "right" } },
-          fbNum(a.n) + " answer" + (a.n === 1 ? "" : "s"), a.avgQ1 ? " · ★ " + a.avgQ1.toFixed(1) : ""),
-        a.newCount ? h("span", { style: { flex: "none", background: "#E8871E", color: "#fff", borderRadius: 9, padding: "0 7px", fontSize: 11, fontWeight: 600, lineHeight: "16px" } }, fbNum(a.newCount) + " new") : null));
+  /* ---- all apps: one ranked row per app ------------------------------ */
+  const allView = () => {
+    if (!all.length) return empty("No feedback has been collected yet.");
+    const rows = all.slice().sort((x, y) => (y.n - x.n) || x.app.localeCompare(y.app));
+    return h("div", null,
+      h("div", { style: { ...label, padding: "2px 6px 6px" } }, "Ease of use, average of 5, per app"),
+      rows.map(a => h("button", { key: a.app, type: "button", onClick: () => goApp(a.app),
+        style: { display: "flex", alignItems: "center", gap: "6px 14px", flexWrap: "wrap", width: "100%", textAlign: "left", padding: "10px 6px", borderBottom: `1px solid ${C.borderLight}`, cursor: "pointer", background: "transparent" } },
+        h("div", { style: { flex: "1 1 160px", minWidth: 0 } },
+          h("div", { style: { fontWeight: 600, fontSize: 14, color: "#222" } }, a.app),
+          h("div", { style: { fontSize: 12, color: C.muted } },
+            a.n ? `${fbNum(a.n)} answer${a.n === 1 ? "" : "s"}` + (a.lastDate ? " · latest " + fbAgo(a.lastDate) : "") : "no answers yet")),
+        a.avgQ1 ? h("div", { style: { flex: "1 1 160px", display: "flex", alignItems: "center", gap: 10, minWidth: 0 }, title: `Average ${a.avgQ1.toFixed(1)} of 5 from ${fbNum(a.n)} answers` },
+          h(FbMeter, { value: a.avgQ1, max: 5, height: 10 }),
+          h("span", { style: { width: 30, textAlign: "right", fontSize: 15, fontWeight: 600, color: "#222", flex: "none" } }, a.avgQ1.toFixed(1))) : null)));
+  };
 
   return h(React.Fragment, null,
     h(BigModal, {
-      title: tab === "project" && cur ? `Feedback · ${cur.project || cur.app} (${cur.app})` : "Feedback · all apps",
+      title: tab === "project" && cur ? `Feedback · ${cur.project || cur.app}` : "Feedback · all apps",
       icon: h(MessageCircle, { style: { width: 18, height: 18, color: C.muted } }), onClose,
-      toolbar: [h("div", { key: "t", style: { display: "flex", gap: 4 } }, tabBtn("project", "This project"), tabBtn("all", "All apps")),
+      toolbar: [h("div", { key: "t", style: { display: "flex", gap: 4 } }, tabBtn("all", "All apps"), tabBtn("project", "This project")),
                 h("span", { key: "n", style: { marginLeft: "auto", fontSize: 12, color: C.muted } },
-                  sum ? `${fbNum(all.reduce((s, a) => s + a.n, 0))} answers · ${fbNum(sum.newTotal)} new` : "")]
-    }, !sum ? h("div", { style: { padding: 32, textAlign: "center", fontSize: 13, color: C.muted } }, "Loading…")
-        : (tab === "project" ? projectView(cur) : allView())),
+                  sum ? `${fbNum(all.reduce((s, a) => s + a.n, 0))} answers in total` : "")]
+    }, !sum ? empty("Loading…") : (tab === "project" ? projectView(cur) : allView())),
     photo ? h("div", { onClick: () => setPhoto(null), style: { position: "fixed", inset: 0, zIndex: 80, background: "rgba(0,0,0,.75)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, flexDirection: "column", gap: 10 } },
       h("img", { src: photo.src.indexOf("data:") === 0 ? photo.src : "https://drive.google.com/thumbnail?id=" + photo.id + "&sz=w1600", alt: "Feedback picture",
                  onError: e => { if (e.target.src !== photo.src) e.target.src = photo.src; },
@@ -4567,9 +4613,7 @@ function ProjectBoard() {
         className: "btn", onClick: () => { loadFbSum(); setShowFeedback(""); },
         title: "Answers people left in the apps: ease of use, comments and photos.",
         style: { padding: "4px 10px", fontSize: 12, display: "flex", alignItems: "center", gap: 6, color: "#555" }
-      }, h(MessageCircle, { style: { width: 14, height: 14 } }), "Feedback",
-        fbSum.newTotal ? h("span", { title: `${fbNum(fbSum.newTotal)} not handled yet`, style: { display: "inline-flex", alignItems: "center", gap: 3, color: "#B35A00", fontWeight: 600 } },
-          h("span", { style: { width: 7, height: 7, borderRadius: 9999, background: "#E8871E", display: "inline-block" } }), fbNum(fbSum.newTotal)) : null) : null,
+      }, h(MessageCircle, { style: { width: 14, height: 14 } }), "Feedback") : null,
 
       (() => {
         const tickNew = (board.myNotifications || []).filter(n => n.kind === "notice" && n.ticketMessage);
