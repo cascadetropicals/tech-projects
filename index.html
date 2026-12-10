@@ -2378,7 +2378,11 @@ function RequestNudges({ requests, projects, onOpen, onOpenDoneTicket, onMarkDon
   const [doneBusy, setDoneBusy] = useState(() => new Set());
   const mine = String(me || "").toLowerCase();
   const isAdmin = NOTE_POSTERS.indexOf(mine) >= 0;
-  const list = requests || [];
+  // A request written under a support ticket that has been marked done is not
+  // shown: the ticket is finished, so there is nothing to act on. The request
+  // row in the sheet is not touched or closed.
+  const liveTicketIds = new Set((allTickets || []).map(t => t.id));
+  const list = (requests || []).filter(r => String(r.projId || "").indexOf("ts:") !== 0 || liveTicketIds.has(r.projId));
 
   const myTickets = tickets || [];
 
