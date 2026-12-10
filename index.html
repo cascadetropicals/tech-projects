@@ -2374,7 +2374,7 @@ function QuickRequestModal({ p, onClose, onPosted, people }) {
  * newest-first reading order. The priority picker here is what sets that
  * ordering; there's no Parking Lot code since a request has no lane.
  */
-function RequestNudges({ requests, projects, onOpen, onMarkDone, onSetPriority, me, notifs, tickets, allTickets }) {
+function RequestNudges({ requests, projects, onOpen, onOpenDoneTicket, onMarkDone, onSetPriority, me, notifs, tickets, allTickets }) {
   const [doneBusy, setDoneBusy] = useState(() => new Set());
   const mine = String(me || "").toLowerCase();
   const isAdmin = NOTE_POSTERS.indexOf(mine) >= 0;
@@ -2419,17 +2419,26 @@ function RequestNudges({ requests, projects, onOpen, onMarkDone, onSetPriority, 
     const notePreview = (r.note || "").replace(/￼/g, " ").replace(/\s+/g, " ").trim();
     const laneName = proj ? ((LANE_META[proj.status] || { name: proj.status || "No status" }).name) : "";
     const statusLine = own && proj ? "Project is: " + laneName : "";
+    // A request written under a support ticket whose ticket has since been marked
+    // done: the ticket is gone from the board, so there is no card to open. The
+    // request itself stays open (nothing closes it for you). Show where it comes
+    // from and open that ticket in the Tickets done window.
+    const doneTicket = !proj && String(r.projId || "").indexOf("ts:") === 0;
     return h("div", {
       key: r.id,
-      onClick: () => proj && onOpen(proj),
+      onClick: () => { if (proj) onOpen(proj); else if (doneTicket && onOpenDoneTicket) onOpenDoneTicket(r.projId); },
       style: { padding: "6px 8px", background: "#fff", border: `1px solid ${C.borderLight}`,
                borderLeft: own ? `3px solid ${C.green}` : `1px solid ${C.borderLight}`,
-               borderRadius: 4, cursor: proj ? "pointer" : "default" }
+               borderRadius: 4, cursor: (proj || doneTicket) ? "pointer" : "default" }
     },
+      doneTicket ? h("div", { style: { fontSize: 10, fontWeight: 600, color: C.greenText, textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 2 } },
+        "From a support ticket (marked done) \u00b7 click to open it") : null,
       h("div", { style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 2 } },
         h("div", {
-          style: { flex: 1, minWidth: 0, fontSize: 11, fontWeight: 500, color: C.text,
-                   overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
+          style: doneTicket
+            ? { flex: 1, minWidth: 0, fontSize: 12, fontWeight: 500, color: C.text, lineHeight: 1.35, overflowWrap: "anywhere" }
+            : { flex: 1, minWidth: 0, fontSize: 11, fontWeight: 500, color: C.text,
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
         }, r.project || "(unknown project)"),
         h("select", {
           value: r.priority || "", disabled: busy,
@@ -3684,14 +3693,14 @@ function HelpModal({ onClose, onFeedback }) {
   );
 }
 
-function TicketArchiveModal({ onClose }) {
+function TicketArchiveModal({ onClose, focusId }) {
   const [items, setItems] = useState(null);
   const [err, setErr] = useState("");
   const [q, setQ] = useState("");
   const [fOwner, setFOwner] = useState([]);
   const [fAsker, setFAsker] = useState([]);
   const [fMonth, setFMonth] = useState([]);
-  const [open, setOpen] = useState(() => new Set());
+  const [open, setOpen] = useState(() => new Set(focusId ? [focusId] : []));
 
   useEffect(() => {
     let alive = true;
@@ -3771,7 +3780,9 @@ function TicketArchiveModal({ onClose }) {
         const told = x.told || [];
         const resp = told.filter(t => t.text).slice(-1)[0] || null;
         const doneNote = resp ? "" : (x.notes || "");
-        return h("div", { key: x.id, style: { borderBottom: `1px solid ${C.borderLight}`, padding: "8px 6px", background: isOpen ? "#fafafa" : "transparent" } },
+        return h("div", { key: x.id,
+          ref: el => { if (el && focusId && x.id === focusId && !el.__fz) { el.__fz = 1; try { el.scrollIntoView({ block: "center" }); } catch (e) {} } },
+          style: { borderBottom: `1px solid ${C.borderLight}`, padding: "8px 6px", background: isOpen ? "#fafafa" : "transparent" } },
           h("div", { onClick: () => toggle(x.id), style: { cursor: "pointer", display: "flex", gap: 10, alignItems: "baseline" } },
             h("div", { style: { minWidth: 0, flex: 1 } },
               h("div", { style: { fontWeight: 600, fontSize: 14, color: "#333", overflow: isOpen ? "visible" : "hidden",
@@ -4911,6 +4922,7 @@ function ProjectBoard() {
               requests: board.openRequests || [],
               projects: board.projects,
               onOpen: openProject,
+              onOpenDoneTicket: id => setShowTickArchive(id),
               onMarkDone: markRequestDone,
               onSetPriority: setRequestPriority,
               me: board.user,
@@ -5063,7 +5075,7 @@ function ProjectBoard() {
       busy
     }) : null,
     showHelp ? h(HelpModal, { onClose: () => setShowHelp(false), onFeedback: openFeedbackByHand }) : null,
-    showTickArchive ? h(TicketArchiveModal, { onClose: () => setShowTickArchive(false) }) : null,
+    showTickArchive ? h(TicketArchiveModal, { focusId: typeof showTickArchive === "string" ? showTickArchive : "", onClose: () => setShowTickArchive(false) }) : null,
     showFeedback !== null ? h(FeedbackDashboard, { sum: fbSum, startApp: showFeedback, onClose: () => setShowFeedback(null) }) : null,
     showProgress ? h(ProgressModal, { projects: board.projects, onOpen: openProject, onClose: () => setShowProgress(false) }) : null,
     showArchive ? h(ArchiveModal, {
