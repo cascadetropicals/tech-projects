@@ -4353,7 +4353,10 @@ function ProjectBoard() {
 
   function startAdhoc(labelText) { qWrite("pb_startAdhoc", [{ label: labelText }], null); }
 
-  function stopTimer(note) { qWrite("pb_stopTimer", [{ note: note || "" }], b => ({ ...b, running: null })); }
+  // `note` is only ever text. The Stop buttons in the project window pass this
+  // function straight to onClick, so it can also receive the click event, which
+  // cannot be sent to the sheet ("Converting circular structure to JSON").
+  function stopTimer(note) { qWrite("pb_stopTimer", [{ note: typeof note === "string" ? note : "" }], b => ({ ...b, running: null })); }
 
   function cancelTimer() {
     if (!window.confirm("Discard this session? No time will be recorded.")) return;
