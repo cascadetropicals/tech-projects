@@ -711,13 +711,11 @@ function boardRead_() {
       splitOwners_(t.owner).forEach(function (n) { owners[n] = true; });
       t.addedToProject = !!(t.linkedProjectId &&
         ticketReqSet[t.linkedProjectId + '|' + ticketRequestNote_(t.from, t.email, t.project, t.message)]);
-      // A ticket can now have its own Requests thread (pb_addRequest accepts
-      // a "ts:<msgId>" id — see the rule there), so its own activity comes
-      // first; a ticket linked to a project falls back to that project's
-      // last update when the ticket itself has no thread yet, same as the
-      // linked-project time redirect already does for logged minutes.
-      t.lastRequest = lastRequest[t.id]
-        || (t.linkedProjectId ? (lastRequest[t.linkedProjectId] || null) : null);
+      // A ticket shows only the last update of its OWN Requests thread
+      // (pb_addRequest accepts a "ts:<msgId>" id). It no longer borrows the
+      // linked project's last update: that showed another person's old request
+      // (e.g. "andrejsuske@yahoo.com · 10/13/2026") on a ticket that never had one.
+      t.lastRequest = lastRequest[t.id] || null;
     });
     projects = projects.concat(tickets);
     // Open requests, with the ones that were created FROM a ticket ("Ticket from
