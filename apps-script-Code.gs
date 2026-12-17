@@ -3512,6 +3512,14 @@ function pb_ticketToProject(req) {
  * @param {{subject:string, from:string, notes:string, priority:string, owner:string, projectId:string, link:string}} req
  */
 function pb_addTicket(req) {
+  // Screenshots attached in the New support request dialog: upload to Drive
+  // BEFORE taking the lock (slow), then write one history note against the
+  // ticket inside the lock. Max 5, images only.
+  var imagesIn = ((req && req.images) || []).slice(0, 5).filter(function (im) {
+    return im && typeof im.data === 'string' && im.data.length &&
+           String(im.mimeType || 'image/jpeg').indexOf('image/') === 0;
+  });
+  var uploaded = imagesIn.map(uploadRequestImage_);
   return lock_(function () {
     var sh = tsTab_();
     if (!sh) {
@@ -3548,6 +3556,19 @@ function pb_addTicket(req) {
     var pref = resolveProjectRef_(req.projectId);
     sh.getRange(row, TSB.projId).setValue(pref.id);
     sh.getRange(row, TSB.projName).setValue(pref.name);
+    if (uploaded.length) {
+      var rsh = reqSheet_();
+      var rrow = rsh.getLastRow() + 1;
+      rsh.getRange(rrow, REQ.id).setValue(uuid_());
+      rsh.getRange(rrow, REQ.projId).setValue('ts:' + id);
+      rsh.getRange(rrow, REQ.project).setValue(subject);
+      rsh.getRange(rrow, REQ.user).setValue(userEmail_() || 'unknown');
+      rsh.getRange(rrow, REQ.at).setValue(cellTime_(new Date())).setNumberFormat('yyyy-mm-dd hh:mm');
+      rsh.getRange(rrow, REQ.note).setValue('');
+      rsh.getRange(rrow, REQ.images).setValue(JSON.stringify(uploaded));
+      // A plain history entry, not a request, so it never shows as a card in the Requests panel.
+      rsh.getRange(rrow, REQ.type).setValue('note');
+    }
     SpreadsheetApp.flush();
     if (normPriority_(req.priority) === 'E') {
       sendEmergencyMail_('ticket', subject, pref.name, str_(req.message));
