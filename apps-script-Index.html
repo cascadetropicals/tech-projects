@@ -3057,7 +3057,32 @@ function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate
 
 function AddTicketModal({ owners, projects, onClose, onAdd, busy }) {
   const [d, setD] = useState({ subject: "", from: "", message: "", notes: "", priority: "", owner: "", link: "", projectId: "" });
+  const [imgs, setImgs] = useState([]);       // {id,name,mimeType,dataUrl,base64}
+  const [imgErr, setImgErr] = useState("");
+  const fileRef = useRef(null);
+  const MAX_IMGS = 5;
   const set = (k, v) => setD(x => ({ ...x, [k]: v }));
+  const addFiles = async files => {
+    const list = Array.from(files || []).filter(f => f && /^image\//.test(f.type));
+    if (!list.length) return;
+    setImgErr("");
+    try {
+      const made = [];
+      for (const f of list) made.push(await fileToAttachment(f));
+      setImgs(cur => {
+        const all = cur.concat(made);
+        if (all.length > MAX_IMGS) setImgErr("Up to " + MAX_IMGS + " screenshots per request.");
+        return all.slice(0, MAX_IMGS);
+      });
+    } catch (e) { setImgErr("Could not read that image."); }
+  };
+  const onPaste = e => {
+    const items = (e.clipboardData && e.clipboardData.items) || [];
+    const files = [];
+    for (const it of items) if (it.kind === "file" && /^image\//.test(it.type)) { const f = it.getAsFile(); if (f) files.push(f); }
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  };
+  const submit = () => onAdd({ ...d, images: imgs.map(a => ({ name: a.name, mimeType: a.mimeType, data: a.base64 })) });
   const inputStyle = { width: "100%", border: `1px solid ${C.border}`, borderRadius: 4, padding: "6px 8px", fontSize: 14, outline: "none" };
   const label = t => h("div", { style: { fontSize: 11, textTransform: "uppercase", letterSpacing: ".04em", color: C.muted, marginBottom: 3 } }, t);
 
@@ -3067,7 +3092,8 @@ function AddTicketModal({ owners, projects, onClose, onAdd, busy }) {
   },
     h("div", {
       onClick: e => e.stopPropagation(),
-      style: { background: "#fff", borderRadius: 4, boxShadow: "0 20px 25px -5px rgba(0,0,0,.1)", width: "100%", maxWidth: 520 }
+      onPaste,
+      style: { background: "#fff", borderRadius: 4, boxShadow: "0 20px 25px -5px rgba(0,0,0,.1)", width: "100%", maxWidth: 520, maxHeight: "100%", overflowY: "auto" }
     },
       h("div", { style: { padding: "12px 16px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between" } },
         h("h2", { style: { fontSize: 18, fontWeight: 500 } }, "New support request"),
@@ -3104,13 +3130,27 @@ function AddTicketModal({ owners, projects, onClose, onAdd, busy }) {
         h("div", { style: { marginBottom: 12 } }, label("Link"),
           h("input", { value: d.link, onChange: e => set("link", e.target.value),
                        placeholder: "sheet or doc URL (optional)", style: inputStyle })),
-        h("div", null, label("Your notes"),
+        h("div", { style: { marginBottom: 12 } }, label("Your notes"),
           h("input", { value: d.notes, onChange: e => set("notes", e.target.value),
-                       placeholder: "optional", style: inputStyle }))
+                       placeholder: "optional", style: inputStyle })),
+        h("div", { "data-testid": "newticket-shots" }, label("Screenshots"),
+          h("div", { style: { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" } },
+            imgs.map(a => h("div", { key: a.id, style: { position: "relative" } },
+              h("img", { src: a.dataUrl, alt: a.name, style: { height: 64, maxWidth: 120, objectFit: "cover", borderRadius: 4, border: `1px solid ${C.border}`, display: "block" } }),
+              h("button", { type: "button", title: "Remove this screenshot", "aria-label": "Remove screenshot",
+                onClick: () => setImgs(cur => cur.filter(x => x.id !== a.id)),
+                style: { position: "absolute", top: -6, right: -6, width: 18, height: 18, lineHeight: "16px", borderRadius: 9, background: "#fff", border: `1px solid ${C.border}`, fontSize: 12, cursor: "pointer", padding: 0 } }, "×"))),
+            imgs.length < MAX_IMGS && h("button", { type: "button", className: "btn", onClick: () => fileRef.current && fileRef.current.click(),
+              title: "Pick image files, or just paste a screenshot here with Ctrl+V / Cmd+V",
+              style: { padding: "6px 10px", fontSize: 13 } }, "Add screenshot"),
+            h("input", { ref: fileRef, type: "file", accept: "image/*", multiple: true, style: { display: "none" },
+              onChange: e => { addFiles(e.target.files); e.target.value = ""; } })),
+          h("div", { style: { fontSize: 11, color: C.muted, marginTop: 4 } }, "Or paste a screenshot anywhere in this window (Ctrl+V / Cmd+V)."),
+          imgErr && h("div", { style: { fontSize: 12, color: "#b91c1c", marginTop: 4 } }, imgErr))
       ),
       h("div", { style: { padding: "12px 16px", borderTop: `1px solid ${C.border}`, display: "flex", gap: 8 } },
         h("button", {
-          onClick: () => onAdd(d),
+          onClick: submit,
           disabled: !norm(d.subject) || busy,
           title: "Add this to the Tech Support lane",
           style: { padding: "8px 12px", background: C.green, border: `1px solid ${C.greenDark}`, color: "#fff",
