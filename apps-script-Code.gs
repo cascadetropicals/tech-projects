@@ -137,10 +137,13 @@ var CX = {
                        //    readMyCollabNotifications_.
   lastEventBy   : 14, // N  hidden — who caused that event, so that person
                        //    isn't pinged about their own change.
-  lastEventDesc : 15  // O  hidden — one line describing what happened
+  lastEventDesc : 15, // O  hidden — one line describing what happened
                        //    (a request's note text, or a synthesized
                        //    "Status changed to X" / "Priority changed to X"),
                        //    shown as the notification's preview text.
+  moreLinks     : 16  // P  hidden — extra links for the project card, a JSON
+                       //    list [{url,label}]. The Link column (E) stays
+                       //    link number 1; these are the 2nd, 3rd, ...
 };
 var COLLAB_HEADER = 'Collaborators';
 // Allowed values for the CT / CTG column. Blank is also fine.
@@ -313,7 +316,7 @@ function reqLast_(sh) {
 function ensureHelperColumns_(sh) {
   if (HELPERS_DONE_) return;
   HELPERS_DONE_ = true;
-  var need = Math.max(CX.lastEventDesc, sh.getLastColumn());
+  var need = Math.max(CX.moreLinks, sh.getLastColumn());
   if (sh.getMaxColumns() < need) {
     sh.insertColumnsAfter(sh.getMaxColumns(), need - sh.getMaxColumns());
   }
@@ -330,6 +333,8 @@ function ensureHelperColumns_(sh) {
   ensureTsHeader_(sh, CX.lastEventAt, '_lastEventAt');
   ensureTsHeader_(sh, CX.lastEventBy, '_lastEventBy');
   ensureTsHeader_(sh, CX.lastEventDesc, '_lastEventDesc');
+  ensureTsHeader_(sh, CX.moreLinks, '_moreLinks');
+  sh.hideColumns(CX.moreLinks);
   sh.hideColumns(CX.lastEventAt);
   sh.hideColumns(CX.lastEventBy);
   sh.hideColumns(CX.lastEventDesc);
@@ -634,7 +639,7 @@ function boardRead_() {
     }
     stampIds_(sh, lastRow);
     var n      = lastRow - HEADER_ROW;
-    var values = sh.getRange(HEADER_ROW + 1, 1, n, CX.lastEventDesc).getValues();
+    var values = sh.getRange(HEADER_ROW + 1, 1, n, CX.moreLinks).getValues();
     PROJ_CACHE_ = values;
     // Link column: smart chips first, then hyperlinks, then bare URLs.
     var links = readLinkColumn_(sh, HEADER_ROW + 1, n);
@@ -665,6 +670,7 @@ function boardRead_() {
         priority : str_(row[CX.priority - 1]),
         linkText : lText,
         linkUrl  : url,
+        moreLinks: parseMoreLinks_(row[CX.moreLinks - 1]),
         owner    : owner,
         notes    : str_(row[CX.notes - 1]),
         andrej   : str_(row[CX.andrej - 1]),
@@ -3664,6 +3670,49 @@ function setLinkRaw_(sh, req) {
       '=HYPERLINK("' + url.replace(/"/g, '%22') + '","' + label.replace(/"/g, '""') + '")');
   }
 }
+/**
+ * The extra links of a project card, stored as JSON text in the hidden
+ * _moreLinks column. Anything unreadable gives an empty list, never an error,
+ * so a hand-edited cell can't break the board.
+ */
+function parseMoreLinks_(cell) {
+  var t = str_(cell);
+  if (!t) return [];
+  try {
+    var a = JSON.parse(t);
+    if (!Array.isArray(a)) return [];
+    return a.filter(function (x) { return x && /^https?:\/\/\S+$/i.test(str_(x.url)); })
+            .slice(0, 10)
+            .map(function (x) { return { url: str_(x.url), label: str_(x.label).slice(0, 40) }; });
+  } catch (e) { return []; }
+}
+/**
+ * Replace the extra links of one project (links 2, 3, ...; link 1 stays the
+ * Link column). Max 10, each http(s) without spaces.
+ * @param {{id:string, links:{url:string,label:string}[]}} req
+ * @return the full board, refreshed.
+ */
+function pb_setMoreLinks(req) {
+  return lock_(function () {
+    var sh = sheet_();
+    ensureHelperColumns_(sh);
+    var row = rowOfId_(sh, str_(req && req.id));
+    if (!row) throw new Error('That project is no longer in the sheet — it may have been deleted.');
+    var links = (req && req.links) || [];
+    if (!Array.isArray(links) || links.length > 10) throw new Error('At most 10 extra links.');
+    var clean = links.map(function (x) {
+      var url = str_(x && x.url);
+      if (!/^https?:\/\/\S+$/i.test(url)) {
+        throw new Error('The link must start with http:// or https:// and have no spaces.');
+      }
+      return { url: url, label: str_(x && x.label).slice(0, 40) };
+    });
+    var cell = sh.getRange(row, CX.moreLinks);
+    if (clean.length) cell.setValue(JSON.stringify(clean)); else cell.clearContent();
+    SpreadsheetApp.flush();
+    return pb_getBoard();
+  });
+}
 function pb_setLink(req) {
   return lock_(function () {
     var sh = sheet_();
@@ -4049,7 +4098,7 @@ var apiFunctions_ = {
   pb_ackProject: 1, pb_ackAllRequests: 1, pb_startTimer: 1, pb_startAdhoc: 1, pb_stopTimer: 1,
   pb_cancelTimer: 1, pb_archiveProject: 1, pb_restoreProject: 1, pb_toggleTalk: 1, pb_setRate: 1,
   pb_setTicketPriority: 1, pb_setTicketAsker: 1, pb_setTicketOwner: 1, pb_setTicketNotes: 1, pb_setTicketDone: 1,
-  pb_setTicketProject: 1, pb_ticketToProject: 1, pb_addTicket: 1, pb_setField: 1, pb_setLink: 1,
+  pb_setTicketProject: 1, pb_ticketToProject: 1, pb_addTicket: 1, pb_setField: 1, pb_setLink: 1, pb_setMoreLinks: 1,
   pb_setFields: 1, pb_moveCard: 1, pb_reorder: 1, pb_addProject: 1, pb_getFeedbackConfig: 1,
   pb_getFeedbackSummary: 1, pb_getFeedbackPhoto: 1, pb_submitFeedback: 1
 };
