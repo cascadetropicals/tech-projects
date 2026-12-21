@@ -291,7 +291,7 @@ const WQ = (function () {
   // never create a duplicate.
   const TRANSIENT = /timed out|timeout|service error|service unavailable|temporar|try again|internal error|server error|too many|rate limit|backend error|ssl|network/i;
   const SAFE_RETRY = new Set(["pb_ackAllRequests", "pb_ackProject", "pb_ackRequest", "pb_archiveProject",
-    "pb_restoreProject", "pb_moveCard", "pb_setFields", "pb_setLink", "pb_setRate", "pb_setRequestDone",
+    "pb_restoreProject", "pb_moveCard", "pb_setFields", "pb_setLink", "pb_setMoreLinks", "pb_setRate", "pb_setRequestDone",
     "pb_setRequestPriority", "pb_setTicketDone", "pb_setTicketNotes", "pb_setTicketOwner",
     "pb_setTicketPriority", "pb_setTicketProject", "pb_setTicketAsker", "pb_editRequest", "pb_deleteRequest", "pb_updateMilestone"]);
   const canRetry = (op, e) => {
@@ -974,6 +974,21 @@ function ProjectCard({ p, steps, reqStat, fb, onOpenFeedback, notif, dragging, i
           display: "flex", alignItems: "center", gap: 4
         }
       }, h(ExternalLink, { style: { width: 12, height: 12 } })) : null,
+      // Extra links (2nd, 3rd, ...): small labeled buttons, 2 shown, then "+N".
+      (p.moreLinks || []).slice(0, 2).map((l, i) => h("a", {
+        key: "ml" + i, href: l.url, target: "_blank", rel: "noopener", className: "btn",
+        draggable: false,
+        onClick: e => e.stopPropagation(),
+        onDragStart: e => { e.preventDefault(); e.stopPropagation(); },
+        title: "Open " + (l.label || l.url) + " in a new tab",
+        style: { flex: "0 1 auto", minWidth: 0, padding: "4px 8px", fontSize: 12, color: "#555",
+                 display: "flex", alignItems: "center", gap: 4 }
+      }, h(ExternalLink, { style: { width: 12, height: 12, flex: "none" } }),
+         h("span", { style: { maxWidth: 64, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, l.label || "link"))),
+      (p.moreLinks || []).length > 2 ? h("span", {
+        title: (p.moreLinks || []).slice(2).map(l => l.label || l.url).join("\n") + "\n(open the project to use them)",
+        style: { flex: "none", fontSize: 11, color: C.muted }
+      }, "+" + ((p.moreLinks || []).length - 2)) : null,
       // Archive and the quick-request button both live at the bottom-right
       // corner of the card, always visible (no more hover-to-reveal — see
       // the project notes for why). Grouped in their own marginLeft:"auto"
@@ -2903,7 +2918,7 @@ function CollaboratorPicker({ known, value, onChange, onAddPerson, onRemovePerso
   );
 }
 
-function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate, onEditRate, onStartTimer, onStopTimer, onClose, onSave, busy, currentUser, knownPeople, onAddPerson, onRemovePerson, unread, onSaveLink, steps, canEditMs, reqStat, onAddMs, onUpdateMs, onRemoveMs }) {
+function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate, onEditRate, onStartTimer, onStopTimer, onClose, onSave, busy, currentUser, knownPeople, onAddPerson, onRemovePerson, unread, onSaveLink, onSaveMoreLinks, steps, canEditMs, reqStat, onAddMs, onUpdateMs, onRemoveMs }) {
   const [draft, setDraft] = useState({
     project: p.project, entity: p.entity || "", status: p.status, priority: p.priority,
     owner: p.owner, notes: p.notes, linkText: p.linkText || "", linkUrl: resolveUrl(p), collaborators: p.collaborators || ""
@@ -2927,6 +2942,19 @@ function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate
   const [linkBuf, setLinkBuf] = useState({ url: "", text: "" });
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkErr, setLinkErr] = useState("");
+  // Extra links (2nd, 3rd, ...): each add / remove is saved straight away.
+  const [mlBuf, setMlBuf] = useState({ url: "", text: "" });
+  const [mlErr, setMlErr] = useState("");
+  const moreLinks = p.moreLinks || [];
+  const addMoreLink = () => {
+    const url = mlBuf.url.trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) { setMlErr("The link must start with http:// or https:// and have no spaces."); return; }
+    if (moreLinks.length >= 10) { setMlErr("At most 10 extra links."); return; }
+    setMlErr("");
+    onSaveMoreLinks(moreLinks.concat([{ url, label: mlBuf.text.trim() }]));
+    setMlBuf({ url: "", text: "" });
+  };
+  const removeMoreLink = i => onSaveMoreLinks(moreLinks.filter((_, j) => j !== i));
   const startLinkEdit = () => { setLinkBuf({ url: resolveUrl(p) || "", text: p.linkText || "" }); setLinkErr(""); setEditingLink(true); };
   const saveLink = () => {
     if (linkBusy) return;
@@ -3032,6 +3060,35 @@ function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate
             title: resolveUrl(p) ? "Change the link address or label" : "Add a link to this project",
             style: { fontSize: 11, color: C.muted, padding: "4px 8px" }
           }, resolveUrl(p) ? "Edit" : "Add link")
+        ),
+        h("div", { "data-testid": "more-links", style: { marginTop: 8 } },
+          moreLinks.map((l, i) => h("div", { key: "m" + i, style: { display: "flex", alignItems: "center", gap: 6, marginBottom: 4 } },
+            h("a", {
+              href: l.url, target: "_blank", rel: "noopener", className: "btn", title: l.url,
+              style: { fontSize: 12, color: "#555", padding: "5px 10px", display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }
+            }, h(ExternalLink, { style: { width: 13, height: 13, flex: "none" } }),
+               h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 260 } }, l.label || l.url)),
+            h("button", {
+              className: "btn", onClick: () => removeMoreLink(i), title: "Remove this link",
+              style: { fontSize: 11, color: C.muted, padding: "4px 8px" }
+            }, "Remove"))),
+          h("div", { style: { display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" } },
+            h("input", {
+              value: mlBuf.url, onChange: e => setMlBuf(b => ({ ...b, url: e.target.value })),
+              onKeyDown: e => { if (e.key === "Enter") addMoreLink(); },
+              placeholder: "Another link: https://…", style: { ...inputStyle, flex: "2 1 200px", width: "auto" }
+            }),
+            h("input", {
+              value: mlBuf.text, onChange: e => setMlBuf(b => ({ ...b, text: e.target.value })),
+              onKeyDown: e => { if (e.key === "Enter") addMoreLink(); },
+              placeholder: "Button label", style: { ...inputStyle, flex: "1 1 100px", width: "auto" }
+            }),
+            h("button", {
+              className: "btn", onClick: addMoreLink, disabled: !mlBuf.url.trim(),
+              title: "Add this link to the project card",
+              style: { fontSize: 12, padding: "5px 12px", opacity: mlBuf.url.trim() ? 1 : .4 }
+            }, "Add link")),
+          mlErr ? h("div", { style: { fontSize: 12, color: "#B00020", marginTop: 4 } }, mlErr) : null
         ),
 
         h(RequestFeed, { projectId: p.id, currentUser, unread, people: knownPeople })
@@ -4996,6 +5053,7 @@ function ProjectBoard() {
           if (url && !/^https?:\/\/\S+$/i.test(url)) throw new Error("The link must start with http:// or https:// and have no spaces.");
           qWrite("pb_setLink", [{ id: live.id, url, label }], mapProj(live.id, x => ({ ...x, linkUrl: url || "", linkText: url ? (label || "link") : "" })));
         },
+        onSaveMoreLinks: links => qWrite("pb_setMoreLinks", [{ id: live.id, links }], mapProj(live.id, x => ({ ...x, moreLinks: links }))),
         onClose: () => setDetail(null), onSave: saveDetail, busy,
         currentUser: board.user, unread: unreadSnap,
         knownPeople: board.knownPeople || [], onAddPerson: addPerson, onRemovePerson: removePerson,
