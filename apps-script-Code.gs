@@ -256,6 +256,27 @@ function lock_(fn) {
 function uuid_() {
   return Utilities.getUuid().replace(/-/g, '').slice(0, 16);
 }
+/**
+ * Id for a new row. The board sends its own id with everything it adds, and
+ * sends the SAME id again when it is not sure the first try arrived (reload,
+ * dropped connection). Each add function first looks for that id, so the same
+ * thing is never added twice. Anything else gets a fresh id.
+ */
+function newRowId_(req) {
+  var s = req && req.newId;
+  return typeof s === 'string' && /^[a-f0-9]{24}$/.test(s) ? s : uuid_();
+}
+/**
+ * Write one new row. If anything fails half way, the row is emptied again, so
+ * the next try does not find a half-saved row and take it for a finished one.
+ */
+function addRow_(sh, row, fn) {
+  try { fn(); SpreadsheetApp.flush(); }
+  catch (e) {
+    try { sh.getRange(row, 1, 1, sh.getLastColumn()).clearContent(); SpreadsheetApp.flush(); } catch (e2) {}
+    throw e;
+  }
+}
 function str_(v) {
   return String(v === null || v === undefined ? '' : v).trim();
 }
@@ -527,6 +548,9 @@ function pb_addMilestone(req) {
     var name = str_(req && req.name);
     if (!projId) throw new Error('Missing project.');
     if (!name) throw new Error('The milestone needs a name.');
+    var newId = newRowId_(req);
+    var had = ss_().getSheetByName(MS_TAB);
+    if (had && msRowOfId_(had, newId)) return pb_getBoard();      // already added
     var me = userEmail_();
     if (!canEditMilestones_(projId, me)) throw new Error('Only the project collaborators and admins can add milestones.');
     var psh = sheet_();
@@ -544,7 +568,6 @@ function pb_addMilestone(req) {
       }
     }
     var row = Math.max(last + 1, first);
-    sh.getRange(row, MS.id).setValue(uuid_());
     sh.getRange(row, MS.projId).setValue(projId);
     sh.getRange(row, MS.project).setValue(pname);
     sh.getRange(row, MS.order).setValue(maxOrder + 1);
@@ -554,6 +577,7 @@ function pb_addMilestone(req) {
     if (due) sh.getRange(row, MS.due).setValue(due).setNumberFormat('yyyy-mm-dd');
     sh.getRange(row, MS.note).setValue(str_(req.note));
     sh.getRange(row, MS.by).setValue(me || '');
+    sh.getRange(row, MS.id).setValue(newId);                      // last: this marks the row as complete
     SpreadsheetApp.flush();
     return pb_getBoard();
   });
@@ -2265,9 +2289,13 @@ function pb_addRequest(req) {
   var imagesIn = (req && req.images) || [];
   if (!projId) throw new Error('Pick a project first.');
   if (!note && !imagesIn.length) throw new Error('Write something, or attach an image, before posting.');
+  var newId = newRowId_(req);
+  if (reqRowOfId_(reqSheet_(), newId)) return pb_getRequests({ id: projId });   // already added
   var uploaded = imagesIn.map(uploadRequestImage_);
   return lock_(function () {
     var sh = reqSheet_();
+    // Again under the lock: the first try may have been saved while this one waited.
+    if (reqRowOfId_(sh, newId)) return pb_getRequests({ id: projId });
     if (parentId) {
       // A reply must point at a real entry on the same project/ticket —
       // otherwise a stale id (the note it was replying to got... nothing,
@@ -2294,7 +2322,7 @@ function pb_addRequest(req) {
     var me = userEmail_() || 'unknown';
     var row = sh.getLastRow() + 1;
     var postedAt = new Date();
-    sh.getRange(row, REQ.id).setValue(uuid_());
+    addRow_(sh, row, function () {
     sh.getRange(row, REQ.projId).setValue(projId);
     sh.getRange(row, REQ.project).setValue(pname);
     sh.getRange(row, REQ.user).setValue(me);
@@ -2304,6 +2332,8 @@ function pb_addRequest(req) {
     if (uploaded.length) sh.getRange(row, REQ.images).setValue(JSON.stringify(uploaded));
     // "Post as note": a plain history entry, not a request — see REQ.type.
     if (asNote) sh.getRange(row, REQ.type).setValue('note');
+    sh.getRange(row, REQ.id).setValue(newId);                     // last: this marks the row as complete
+    });
     // Collaborator notification — a real project (not a ticket, per the
     // rule at readMyCollabNotifications_) just got a new request or reply.
     // `projRow`/`psh` are only resolved in the non-ticket branch above, so
@@ -2683,6 +2713,8 @@ function pb_startTimer(req) {
     var sh = logSheet_();
     var projId = str_(req && req.projId);
     if (!projId) throw new Error('Pick something to track first.');
+    var newId = newRowId_(req);
+    if (readLog_().some(function (e) { return e.id === newId; })) return pb_getBoard();   // already started
     // The name written to the log row, for readability. Tickets and projects
     // are looked up differently but stored the same way.
     var pname;
@@ -2728,7 +2760,7 @@ function pb_startTimer(req) {
       sh.getRange(e.row, LOG.minutes).setValue(minutesBetween_(e.start, now.getTime()));
     });
     var row = sh.getLastRow() + 1;
-    sh.getRange(row, LOG.id).setValue(uuid_());
+    sh.getRange(row, LOG.id).setValue(newId);
     sh.getRange(row, LOG.projId).setValue(projId);
     sh.getRange(row, LOG.project).setValue(pname);
     sh.getRange(row, LOG.user).setValue(me);
@@ -2754,6 +2786,8 @@ function pb_startAdhoc(req) {
     var sh = logSheet_();
     var label = str_(req && req.label);
     if (!label) throw new Error('Give the timer a short description first.');
+    var newId = newRowId_(req);
+    if (readLog_().some(function (e) { return e.id === newId; })) return pb_getBoard();   // already started
     var now = new Date();
     var open = readLog_().filter(function (e) { return !e.end && e.user === me; });
     open.forEach(function (e) {
@@ -2761,7 +2795,7 @@ function pb_startAdhoc(req) {
       sh.getRange(e.row, LOG.minutes).setValue(minutesBetween_(e.start, now.getTime()));
     });
     var row = sh.getLastRow() + 1;
-    sh.getRange(row, LOG.id).setValue(uuid_());
+    sh.getRange(row, LOG.id).setValue(newId);
     sh.getRange(row, LOG.projId).setValue('adhoc-' + uuid_());
     sh.getRange(row, LOG.project).setValue(label);
     sh.getRange(row, LOG.user).setValue(me);
@@ -3373,12 +3407,20 @@ function pb_setTicketDone(req) {
     var row = tsRowOfMsgId_(sh, msgId);
     if (!row) throw new Error('That ticket is no longer in the Tech Support tab.');
     var done = !!(req && req.done);
+    // The same click sent again (reload, dropped connection): bell notices and
+    // emails already went out, so do nothing more.
+    if (done && req.notify && req.newId) {
+      var sentKey = 'done_' + newRowId_(req);
+      var sentCache = CacheService.getScriptCache();
+      if (sentCache.get(sentKey)) return pb_getBoard();
+    }
     sh.getRange(row, TSB.done).setValue(done);
     if (done) {
       sh.getRange(row, TSB.doneAt).setValue(cellTime_(new Date())).setNumberFormat('yyyy-mm-dd hh:mm');
     } else {
       sh.getRange(row, TSB.doneAt).clearContent();
     }
+    if (sentKey) { SpreadsheetApp.flush(); sentCache.put(sentKey, '1', 21600); }
     // Who to tell (chosen in the "Mark done" box on a Tech Support card):
     // a bell notice and/or an email per person, with an optional message.
     // Nothing is sent unless asked.
@@ -3482,6 +3524,8 @@ function pb_ticketToProject(req) {
     var message = str_(tsh.getRange(trow, TSB.message).getValue());
     var from    = str_(tsh.getRange(trow, TSB.from).getValue());
     var email   = str_(tsh.getRange(trow, TSB.email).getValue());
+    var newId = newRowId_(req);
+    if (reqRowOfId_(reqSheet_(), newId)) return pb_getBoard();    // already added
     var projId  = str_(req && req.projectId) || str_(tsh.getRange(trow, TSB.projId).getValue());
     if (!projId) throw new Error('Pick a project for this ticket first.');
     var psh = sheet_();
@@ -3496,12 +3540,14 @@ function pb_ticketToProject(req) {
     var sh = reqSheet_();
     var me = userEmail_() || 'unknown';
     var row = sh.getLastRow() + 1;
-    sh.getRange(row, REQ.id).setValue(uuid_());
+    addRow_(sh, row, function () {
     sh.getRange(row, REQ.projId).setValue(projId);
     sh.getRange(row, REQ.project).setValue(pname);
     sh.getRange(row, REQ.user).setValue(me);
     sh.getRange(row, REQ.at).setValue(cellTime_(new Date())).setNumberFormat('yyyy-mm-dd hh:mm');
     sh.getRange(row, REQ.note).setValue(note);
+    sh.getRange(row, REQ.id).setValue(newId);                     // last: this marks the row as complete
+    });
     stampProjectEvent_(psh, projRow, me, note);
     // Link the ticket to this project (same two cells pb_setTicketProject writes).
     tsh.getRange(trow, TSB.projId).setValue(projId);
@@ -3525,9 +3571,14 @@ function pb_addTicket(req) {
     return im && typeof im.data === 'string' && im.data.length &&
            String(im.mimeType || 'image/jpeg').indexOf('image/') === 0;
   });
+  var id = 'manual-' + newRowId_(req);
+  var had = tsTab_();
+  if (had && tsRowOfMsgId_(had, id)) return pb_getBoard();        // already added
   var uploaded = imagesIn.map(uploadRequestImage_);
   return lock_(function () {
     var sh = tsTab_();
+    // Again under the lock: the first try may have been saved while this one waited.
+    if (sh && tsRowOfMsgId_(sh, id)) return pb_getBoard();
     if (!sh) {
       // The Tech Support tab is normally created by Mail.gs. If mail sync
       // hasn't run yet, make a minimal tab so call-ins still work.
@@ -3542,8 +3593,9 @@ function pb_addTicket(req) {
     }
     var subject = str_(req && req.subject);
     if (!subject) throw new Error('The request needs a short description.');
-    var id = 'manual-' + uuid_();
     var row = sh.getLastRow() + 1;
+    var pref = resolveProjectRef_(req.projectId);                 // may refuse: before anything is written
+    addRow_(sh, row, function () {
     sh.getRange(row, TSB.received).setValue(cellTime_(new Date())).setNumberFormat('yyyy-mm-dd hh:mm');
     sh.getRange(row, TSB.from).setValue(str_(req.from));
     // Who submitted it in the app, so the board can show this ticket to them.
@@ -3556,15 +3608,14 @@ function pb_addTicket(req) {
     }
     sh.getRange(row, TSB.notes).setValue(str_(req.notes));
     sh.getRange(row, TSB.done).insertCheckboxes().setValue(false);
-    sh.getRange(row, TSB.msgId).setValue(id);
     sh.getRange(row, TSB.priority).setValue(normPriority_(req.priority));
     sh.getRange(row, TSB.owner).setValue(str_(req.owner));
-    var pref = resolveProjectRef_(req.projectId);
     sh.getRange(row, TSB.projId).setValue(pref.id);
     sh.getRange(row, TSB.projName).setValue(pref.name);
     if (uploaded.length) {
       var rsh = reqSheet_();
       var rrow = rsh.getLastRow() + 1;
+      addRow_(rsh, rrow, function () {
       rsh.getRange(rrow, REQ.id).setValue(uuid_());
       rsh.getRange(rrow, REQ.projId).setValue('ts:' + id);
       rsh.getRange(rrow, REQ.project).setValue(subject);
@@ -3574,7 +3625,10 @@ function pb_addTicket(req) {
       rsh.getRange(rrow, REQ.images).setValue(JSON.stringify(uploaded));
       // A plain history entry, not a request, so it never shows as a card in the Requests panel.
       rsh.getRange(rrow, REQ.type).setValue('note');
+      });
     }
+    sh.getRange(row, TSB.msgId).setValue(id);                     // last: this marks the row as complete
+    });
     SpreadsheetApp.flush();
     if (normPriority_(req.priority) === 'E') {
       sendEmergencyMail_('ticket', subject, pref.name, str_(req.message));
@@ -3821,12 +3875,16 @@ function pb_addProject(req) {
     ensureHelperColumns_(sh);
     var name = str_(req.project);
     if (!name) throw new Error('A project needs a name.');
+    var newId = newRowId_(req);
+    if (rowOfId_(sh, newId)) return pb_getBoard();                // already added
     var row = sh.getLastRow() + 1;
+    var prio = '';
+    addRow_(sh, row, function () {
     sh.getRange(row, CX.project).setValue(name);
     sh.getRange(row, CX.entity).setValue(str_(req.entity));
     // Same rule as pb_setField: a project created straight into Parking Lot
     // priority lands in the Wait lane, whatever status was passed in.
-    var prio = str_(req.priority);
+    prio = str_(req.priority);
     var status = prio.toUpperCase() === PARKING_LOT_PRIORITY ? PARKING_LOT_LANE : str_(req.status);
     sh.getRange(row, CX.status).setValue(status);
     sh.getRange(row, CX.owner).setValue(str_(req.owner));
@@ -3842,7 +3900,8 @@ function pb_addProject(req) {
         sh.getRange(row, CX.link).setValue(u);
       }
     }
-    sh.getRange(row, CX.id).setValue(uuid_());
+    sh.getRange(row, CX.id).setValue(newId);
+    });
     SpreadsheetApp.flush();
     if (prio.toUpperCase() === 'E') {
       sendEmergencyMail_('project', name, '', str_(req.notes));
@@ -3860,7 +3919,7 @@ function pb_addProject(req) {
 var FEEDBACK_CONFIG = {
   tab: 'FEEDBACK',
   app: 'Tech Projects',
-  version: '87',             // update when the board version changes
+  version: '95',             // update when the board version changes
   language: 'en',
   mailTo: 'cttechsupportdev@gmail.com',
   maxChars: 500,             // longest free text kept
@@ -3870,7 +3929,7 @@ var FEEDBACK_CONFIG = {
   snoozeDays: 7,             // after "Not now", ask again after this long
   maxDismissals: 2,          // this many "Not now" skips the rest of the month
   delayMs: 7000,             // wait after a window closes before showing it
-  privacy: 'Anonymous: we do not record who you are.',
+  privacy: '',
   scale: ['Strongly disagree', 'Disagree', 'Neutral', 'Agree', 'Strongly agree'],
   segment: { id: 'frequency', text: 'How often do you use the board?',
              options: [{ id: 'daily', text: 'Daily' }, { id: 'weekly', text: 'A few times a week' }, { id: 'sometimes', text: 'Sometimes' }] },
@@ -4052,7 +4111,7 @@ function pb_submitFeedback(p) {
     sh.getRange(row, 1).setNumberFormat('yyyy-mm-dd').setValue(Utilities.formatDate(now, tz, 'yyyy-MM-dd'));
     sh.getRange(row, 2, 1, 3).setValues([[c.app, c.version, c.language]]);
     sh.getRange(row, 6, 1, 8).setValues([[seg, c.q1.id, q1s, q1n, c.q2.id, q2s, q2n, q3]]);
-    sh.getRange(row, 15).setValue('New');
+    sh.getRange(row, 15).setValue('New'); sh.getRange(row, 19).setValue(CURRENT_USER_);
     SpreadsheetApp.flush();
     return sh.getSheetId();
   });
@@ -4061,7 +4120,7 @@ function pb_submitFeedback(p) {
   try {
     var low = (q1s !== '' && q1s <= 2) || (q2s !== '' && q2s <= 2);
     var subject = '[' + c.app + '] Feedback' + (low ? ' LOW SCORE' : '') + ': ' + (q1s === '' ? 'no score' : q1s + '/5');
-    var body = c.app + ' feedback, round ' + round + ', version ' + c.version + ', language ' + c.language + '\n' +
+    var body = 'Sent by: ' + (CURRENT_USER_ || 'unknown') + '\n' + c.app + ' feedback, round ' + round + ', version ' + c.version + ', language ' + c.language + '\n' +
       (seg ? 'How often: ' + seg + '\n' : '') + '\n' +
       c.q1.text + ' ' + (q1s === '' ? '(no answer)' : q1s + '/5 ' + c.scale[q1s - 1]) + (q1n ? '\nNote: ' + q1n : '') + '\n\n' +
       c.q2.text + ' ' + (q2s === '' ? '(no answer)' : q2s + '/5 ' + c.scale[q2s - 1]) + (q2n ? '\nNote: ' + q2n : '') + '\n\n' +
