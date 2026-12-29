@@ -248,6 +248,145 @@ function sheet_() {
   if (!sh) throw new Error('No tab named "' + TAB_NAME + '" in that spreadsheet.');
   return sh;
 }
+/* ------------------------------------------------------ fast board reading
+ * Loading the board (page open, 60 s refresh) reads eight tabs. One by one
+ * through SpreadsheetApp that takes seconds; here they come in ONE Sheets API
+ * call, and nothing is locked, so readers do not wait for each other.
+ * apiBook_ looks like the spreadsheet to the normal readers, but it can only be
+ * read: when something has to be written (a new row needs its id, a new person,
+ * a missing tab) or anything goes wrong, an error is raised and pb_getBoard does
+ * it the normal, locked way. Saves always use the normal way.
+ */
+var FAST_ = false;
+// Tab (lower case): last column, and the columns that hold a date and time.
+var FAST_TABS = {
+  'projects'     : { to: 'P', dates: [CX.lastEventAt] },
+  'requests'     : { to: 'N', dates: [REQ.at, REQ.done, REQ.editedAt, REQ.ackAt] },
+  'work log'     : { to: 'I', dates: [LOG.start, LOG.end] },
+  'tech support' : { to: 'P', dates: [TSB.received, TSB.doneAt] },
+  'dd table'     : { to: 'A', dates: [] },
+  'done notices' : { to: 'K', dates: [9, 10] },
+  'collab acks'  : { to: 'C', dates: [3] },
+  'email aliases': { to: 'B', dates: [] },
+  'milestones'   : { to: 'J', dates: [7, 8] }
+};
+function apiBook_() {
+  // Which tabs exist, and the sheet's time zone: remembered for 10 minutes.
+  var cache = CacheService.getScriptCache(), info = null;
+  try { info = JSON.parse(cache.get('book_info') || 'null'); } catch (e) {}
+  if (!info) {
+    var m = Sheets.Spreadsheets.get(SHEET_ID, { fields: 'properties(timeZone),sheets(properties(title))' });
+    info = { tz: m.properties.timeZone, tabs: m.sheets.map(function (x) { return x.properties.title; }) };
+    cache.put('book_info', JSON.stringify(info), 600);
+  }
+  CELL_TZ_ = info.tz;
+  var names = info.tabs.filter(function (t) { return FAST_TABS[t.toLowerCase()]; });
+  var res = Sheets.Spreadsheets.Values.batchGet(SHEET_ID, {
+    ranges: names.map(function (t) { return "'" + t.replace(/'/g, "''") + "'!A:" + FAST_TABS[t.toLowerCase()].to; }),
+    valueRenderOption: 'UNFORMATTED_VALUE', dateTimeRenderOption: 'SERIAL_NUMBER'
+  }).valueRanges;
+  var toDate = serialToDate_(info.tz);
+  var sheets = {};
+  names.forEach(function (t, i) {
+    var key = t.toLowerCase(), rows = res[i].values || [];
+    rows.forEach(function (r, k) {
+      if (k) FAST_TABS[key].dates.forEach(function (c) { if (typeof r[c - 1] === 'number') r[c - 1] = toDate(r[c - 1]); });
+    });
+    while (rows.length && rows[rows.length - 1].every(function (v) { return v === ''; })) rows.pop();
+    sheets[key] = apiSheet_(t, rows);
+  });
+  return {
+    getSheetByName: function (n) { return sheets[String(n).toLowerCase()] || null; },
+    getSpreadsheetTimeZone: function () { return info.tz; }
+  };
+}
+/** A read-only stand-in for one tab. Anything but reading is an error. */
+function apiSheet_(title, rows) {
+  return {
+    title: title,
+    getLastRow: function () { return rows.length; },
+    getRange: function (r, c, nr, nc) {
+      nr = nr || 1; nc = nc || 1;
+      function vals() {
+        var out = [];
+        for (var i = 0; i < nr; i++) {
+          var src = rows[r - 1 + i] || [], line = [];
+          for (var j = 0; j < nc; j++) { var v = src[c - 1 + j]; line.push(v === undefined || v === null ? '' : v); }
+          out.push(line);
+        }
+        return out;
+      }
+      return { getValues: vals, getValue: function () { return vals()[0][0]; } };
+    }
+  };
+}
+/** Sheets keeps a time as days since 1899-12-30 in the sheet's own time zone. */
+function serialToDate_(tz) {
+  var perDay = {};
+  function offset(ms) {
+    var z = Utilities.formatDate(new Date(ms), tz, 'Z');            // e.g. +0100
+    return (z.charAt(0) === '-' ? -1 : 1) * (Number(z.slice(1, 3)) * 60 + Number(z.slice(3, 5))) * 60000;
+  }
+  function dayOffset(day) {
+    if (perDay[day] === undefined) perDay[day] = offset(day * 86400000);
+    return perDay[day];
+  }
+  return function (serial) {
+    var ms = Math.round((serial - 25569) * 86400000);           // as if the clock time were UTC
+    var day = Math.floor(ms / 86400000);
+    var a = dayOffset(day - 1), b = dayOffset(day + 2);
+    if (a === b) return new Date(ms - a);
+    return new Date(ms - offset(ms - offset(ms - a)));              // around a clock change
+  };
+}
+/** Link cells for the fast way: [{url, text}] per row. The slow part (smart chips) is remembered while the cells stay the same. */
+function fastLinkCells_() {
+  var f = Sheets.Spreadsheets.Values.batchGet(SHEET_ID, {
+    ranges: [TAB_NAME + '!' + colLetter_(CX.link) + ':' + colLetter_(CX.link), TS_TAB_NAME + '!F:G'], valueRenderOption: 'FORMULA'
+  }).valueRanges;
+  var cells = f[0].values || [];
+  var key = 'links_' + Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, JSON.stringify(cells)));
+  var cache = CacheService.getScriptCache(), rows = null;
+  try { rows = JSON.parse(cache.get(key) || 'null'); } catch (e) {}
+  if (!rows) {
+    var a1 = TAB_NAME + '!' + colLetter_(CX.link) + '1:' + colLetter_(CX.link) + Math.max(1, cells.length);
+    var d = Sheets.Spreadsheets.get(SHEET_ID, { ranges: [a1],
+      fields: 'sheets.data.rowData.values(formattedValue,hyperlink,chipRuns(chip(richLinkProperties(uri))),textFormatRuns(format(link(uri))))' });
+    var data = (d.sheets && d.sheets[0] && d.sheets[0].data && d.sheets[0].data[0] && d.sheets[0].data[0].rowData) || [];
+    rows = data.map(function (x) {
+      var v = (x && x.values && x.values[0]) || {}, url = '';
+      (v.chipRuns || []).forEach(function (r) { if (!url) url = (r.chip && r.chip.richLinkProperties && r.chip.richLinkProperties.uri) || ''; });
+      if (!url) url = v.hyperlink || '';
+      (v.textFormatRuns || []).forEach(function (r) { if (!url) url = (r.format && r.format.link && r.format.link.uri) || ''; });
+      var t = str_(v.formattedValue);
+      if (!url && /^https?:\/\/\S+$/i.test(t)) url = t;
+      return [url, t];
+    });
+    try { cache.put(key, JSON.stringify(rows), 600); } catch (e2) {}
+  }
+  return { projects: rows, tickets: f[1].values || [] };
+}
+var FAST_LINKS_ = null;
+/** Run a read-only function on the fast copy of the sheet. Leaves no trace, whatever happens. */
+function fastRead_(fn) {
+  var keep = { ss: SS_, memo: MEMO_, done: HELPERS_DONE_ };
+  try {
+    SS_ = apiBook_(); MEMO_ = {}; FAST_ = true; FAST_LINKS_ = null;
+    return fn();
+  } finally {
+    SS_ = keep.ss; MEMO_ = keep.memo; HELPERS_DONE_ = keep.done; FAST_ = false; FAST_LINKS_ = null;
+    REQ_CACHE_ON_ = false; REQ_CACHE_ = null; PROJ_CACHE_ = null; SEEN_CACHE_ = null;
+  }
+}
+/** What the page calls to load or refresh the board (see apiRpc_). */
+function loadBoard_() {
+  try {
+    return fastRead_(function () { REQ_CACHE_ON_ = true; return boardRead_(); });
+  } catch (e) {
+    console.log('Board read the normal way: ' + (e && e.message || e));
+    return pb_getBoard();
+  }
+}
 function lock_(fn) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -361,6 +500,7 @@ function reqLast_(sh) {
   return n;
 }
 function ensureHelperColumns_(sh) {
+  if (FAST_) return;
   if (HELPERS_DONE_) return;
   HELPERS_DONE_ = true;
   if (sh.getMaxColumns() >= CX.moreLinks && !onceAnHour_('projects')) return;
@@ -479,6 +619,7 @@ function msSheet_() {
   var sh = ss.getSheetByName(MS_TAB);
   if (!sh || sh.getLastRow() === 0) {
     if (!sh) sh = ss.insertSheet(MS_TAB);
+    CacheService.getScriptCache().remove('book_info');
     sh.getRange(1, 1, 3, 1).setValues([
       ['Milestones: the steps of a project, one row per step. The board writes a row when someone clicks "Add milestone" in a project window.'],
       ['Tick Done when a step is finished; Order sets the sequence (1, 2, 3...). Due is optional (yyyy-mm-dd) and Note is a short line, e.g. what could go wrong.'],
@@ -839,6 +980,9 @@ function boardRead_() {
  * Ticket archive window is opened; the board's own refresh never calls it.
  */
 function pb_getDoneTickets() {
+  try { return fastRead_(readDoneTickets_); } catch (e) { return readDoneTickets_(); }
+}
+function readDoneTickets_() {
   var sh = tsTab_();
   if (!sh) return [];
   var last = sh.getLastRow();
@@ -930,6 +1074,9 @@ function pb_getDoneTickets() {
  * Requests panel; everyone sees the counts.
  */
 function pb_getProgress() {
+  try { return fastRead_(readProgress_); } catch (e) { return readProgress_(); }
+}
+function readProgress_() {
   var me = (userEmail_() || '').toLowerCase();
   var isAdmin = NOTE_POSTERS.indexOf(me) >= 0;
   var psh = sheet_();
@@ -1023,6 +1170,16 @@ function readLinkColumn_(sh, firstRow, numRows) {
   var texts = {};
   var diag  = { service: false, chips: 0, error: '' };
   if (numRows <= 0) return { urls: out, texts: texts, diag: diag };
+  if (FAST_) {
+    if (!FAST_LINKS_) FAST_LINKS_ = fastLinkCells_();
+    for (var q = 0; q < numRows; q++) {
+      var fl = FAST_LINKS_.projects[firstRow - 1 + q];
+      if (fl && fl[0]) out[firstRow + q] = fl[0];
+      if (fl && fl[1]) texts[firstRow + q] = fl[1];
+    }
+    diag.service = true;
+    return { urls: out, texts: texts, diag: diag };
+  }
   // --- 1. smart chips, via the advanced service -----------------------------
   try {
     if (typeof Sheets !== 'undefined' && Sheets.Spreadsheets) {
@@ -1323,6 +1480,7 @@ function reqSheet_raw_() {
       .setBackground('#E8F1DE');
     sh.setFrozenRows(1);
   }
+  if (FAST_) return sh;
   if (sh.getMaxColumns() >= REQ.type && !onceAnHour_('requests')) return sh;
   // Older tabs (created before threading/Done/images/edit existed) get the
   // new columns added here, same ensure-not-overwrite pattern as Work Log's
@@ -2549,7 +2707,7 @@ function pb_deleteRequest(req) {
     if (!id) throw new Error('Missing id.');
     var sh = reqSheet_();
     var row = reqRowOfId_(sh, id);
-    if (!row) throw new Error('That request is no longer here.');
+    if (!row) return pb_getBoard();                              // already deleted (sent twice)
     var me = userEmail_() || 'unknown';
     var rowVals = sh.getRange(row, 1, 1, REQ_HEADERS.length).getValues()[0];
     if (str_(rowVals[REQ.user - 1]) !== me) throw new Error('You can only delete your own requests.');
@@ -3020,6 +3178,7 @@ function tsTab_() {
   var ss = ss_();
   var sh = ss.getSheetByName(TS_TAB_NAME);
   if (!sh) return null;
+  if (FAST_) return sh;
   if (sh.getMaxColumns() >= TSB.projId && !onceAnHour_('tickets')) return sh;
   // Add each header if it's not there yet. Never touch anything else.
   ensureTsHeader_(sh, TSB.priority, TS_PRIO_HEADER);
@@ -3055,8 +3214,17 @@ function readTickets_(rateMinutes) {
   // "=HYPERLINK(...)" text ts_openUrl_ needs to regex the URL back out of —
   // this bit the ticket's own Link button specifically, since unlike Open it
   // has no id to rebuild the URL from if the regex comes up empty.
-  var openFormulas = sh.getRange(2, TSB.open, n, 1).getFormulas();
-  var linkFormulas = sh.getRange(2, TSB.link, n, 1).getFormulas();
+  var openFormulas, linkFormulas;
+  if (FAST_) {
+    if (!FAST_LINKS_) FAST_LINKS_ = fastLinkCells_();
+    var fcol = function (c) {
+      return vals.map(function (x, k) { var v = str_((FAST_LINKS_.tickets[k + 1] || [])[c]); return [v.charAt(0) === '=' ? v : '']; });
+    };
+    linkFormulas = fcol(0); openFormulas = fcol(1);
+  } else {
+    openFormulas = sh.getRange(2, TSB.open, n, 1).getFormulas();
+    linkFormulas = sh.getRange(2, TSB.link, n, 1).getFormulas();
+  }
   var out = [];
   var aliasMap = safeAliasMap_();
   for (var i = 0; i < n; i++) {
@@ -3218,6 +3386,7 @@ function aliasSheet_() {
   var sh = ss.getSheetByName(ALIAS_TAB);
   if (!sh || sh.getLastRow() === 0) {
     if (!sh) sh = ss.insertSheet(ALIAS_TAB);
+    CacheService.getScriptCache().remove('book_info');
     sh.getRange(1, 1, 3, 1).setValues([
       ['Email Aliases: a ticket sender address that belongs to someone else\'s Google login. The board writes a row when someone picks "Asked by" on a ticket.'],
       ['Tickets from the sender address then show in that person\'s "You asked" column. Delete a row to undo the link.'],
@@ -3364,6 +3533,7 @@ function noticeSheet_() {
   // A tab that exists but is completely empty gets the notes + header too.
   if (!sh || sh.getLastRow() === 0) {
     if (!sh) sh = ss.insertSheet(NOTICE_TAB);
+    CacheService.getScriptCache().remove('book_info');
     sh.getRange(1, 1, 3, 1).setValues([
       ['Done Notices: one row per person told that a request was finished. The board writes a row when someone marks a request done and ticks "Bell" for a person.'],
       ['"To" sees it in their bell until they dismiss it or open the project; "Seen At" is filled in then. Delete a row to take a notice back.'],
@@ -3961,7 +4131,7 @@ function pb_addProject(req) {
 var FEEDBACK_CONFIG = {
   tab: 'FEEDBACK',
   app: 'Tech Projects',
-  version: '96',             // update when the board version changes
+  version: '97',             // update when the board version changes
   language: 'en',
   mailTo: 'cttechsupportdev@gmail.com',
   maxChars: 500,             // longest free text kept
@@ -4341,7 +4511,7 @@ function apiRpc_(req) {
   if (!Array.isArray(args) || args.length > 4) return { ok: false, error: 'Bad arguments.' };
   CURRENT_USER_ = email;
   try {
-    var f = this[fn] || (typeof globalThis !== 'undefined' ? globalThis[fn] : null);
+    var f = fn === 'pb_getBoard' ? loadBoard_ : this[fn] || (typeof globalThis !== 'undefined' ? globalThis[fn] : null);
     if (typeof f !== 'function') return { ok: false, error: 'Unknown function.' };
     var result = f.apply(null, args);
     return { ok: true, result: result === undefined ? null : result };
