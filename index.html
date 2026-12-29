@@ -249,13 +249,15 @@ const C = {
   green:      "#4E7D24",
   greenDark:  "#3F6B1F",
   greenText:  "#3F6B1F",
-  border:     "#DDDDDD",
-  borderLight:"#E8E8E8",
-  text:       "#333333",
-  muted:      "#777777",
+  border:     "#C9CFC6",
+  borderLight:"#D9DED6",
+  text:       "#1F2937",
+  muted:      "#56606B",
+  page:       "#E4E8E1",      // behind the columns
+  lane:       "#F3F5F1",      // a column
   chip:       "#EEEEEE",
   band:       "#F5F5F5",
-  red:        "#D9534F",
+  red:        "#C62828",
   purple:     "#8E44AD"
 };
 
@@ -266,13 +268,13 @@ const FONT = '-apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-s
 // relabelled, since it's now also where Parking Lot priority cards land
 // automatically (see PARKING_LOT_PRIORITY / PARKING_LOT_LANE below).
 const LANE_META = {
-  ""           : { name: "No status",  tint: "#FAFAFA", pool: true },
-  "Open"       : { name: "Open",       tint: "#FFFFFF" },
-  "Working on" : { name: "Working on", tint: "#FFFFFF" },
-  "Review"     : { name: "Review",     tint: "#FFFFFF" },
-  "Wait"       : { name: "Parking Lot", tint: "#FFFFFF" },
-  "Tech Support": { name: "Tech Support", tint: "#FBF7FF" },
-  "Done"       : { name: "Done",       tint: "#FFFFFF" }
+  ""           : { name: "No status",  tint: "#FFFFFF", pool: true },
+  "Open"       : { name: "Open",       tint: C.lane, edge: "#5B6B7C" },
+  "Working on" : { name: "Working on", tint: C.lane, edge: "#2A78B8" },
+  "Review"     : { name: "Review",     tint: C.lane, edge: "#4A7F1F" },
+  "Wait"       : { name: "Parking Lot", tint: C.lane, edge: "#8A6A0A" },
+  "Tech Support": { name: "Tech Support", tint: "#F4EFF8", edge: "#8E55B5" },
+  "Done"       : { name: "Done",       tint: C.lane, edge: "#2E6B33" }
 };
 
 // Tickets carry this status. The board treats them as a fixed lane.
@@ -298,7 +300,7 @@ const STATUS_CHIP = {
   "Wait"       : { bg: "#F7EDC8", fg: "#7A6420" },
   "Done"       : { bg: "#2E6B33", fg: "#FFFFFF" },
   "Tech Support": { bg: "#EAD9F5", fg: "#5F3E7A" },
-  ""           : { bg: "#EFEFEF", fg: "#888888" }
+  ""           : { bg: "#EFEFEF", fg: "#5F5F5F" }
 };
 
 // Emergency sits above the normal 1-3 ramp and gets its own alarm colour
@@ -327,17 +329,15 @@ const PRIORITY_LABEL = {
   ""  : "No priority"
 };
 
-// Card background follows the same ramp, several shades lighter so the
-// project name stays readable on top of it. Emergency gets a light red tint
-// instead of green, matching its chip. Parking Lot gets a light slate tint,
-// matching its own chip rather than the green ramp.
+// Cards are white and raised; the left edge shows the priority in the colour of
+// its chip. Only Emergency also gets a light red background.
 const PRIORITY_CARD = {
-  "E" : { bg: "#FBE4E1", border: "#E2A199" },
-  "1" : { bg: "#DCE8CE", border: "#A8C489" },
-  "2" : { bg: "#E8F1DE", border: "#BDD4A5" },
-  "3" : { bg: "#F3F8EC", border: "#D3E3C0" },
-  "P" : { bg: "#E9ECEF", border: "#B9C2CC" },
-  ""  : { bg: "#FFFFFF", border: C.border }
+  "E" : { bg: "#FFF1EF", border: "#E2A199", edge: "#C62828" },
+  "1" : { bg: "#FFFFFF", border: "#CBD2C7", edge: "#2E5514" },
+  "2" : { bg: "#FFFFFF", border: "#CBD2C7", edge: "#6BA03A" },
+  "3" : { bg: "#FFFFFF", border: "#CBD2C7", edge: "#B4D692" },
+  "P" : { bg: "#FFFFFF", border: "#CBD2C7", edge: "#5B6B7C" },
+  ""  : { bg: "#FFFFFF", border: "#CBD2C7", edge: "#CBD2C7" }
 };
 
 // CT / CTG badge. Deliberately blue-grey rather than green, so it reads as a
@@ -763,8 +763,19 @@ function Shell({ children }) {
   },
     h("style", null, `
       .root-shell { height:100vh; display:flex; flex-direction:column; overflow:hidden; font-size:14px; }
-      .btn { border:1px solid ${C.border}; border-radius:4px; background:#fff; }
-      .btn:hover { background:#F9FAFB; }
+      .btn { border:1px solid ${C.border}; border-radius:5px; background:#fff; }
+      .btn:hover { background:#EEF3E9; border-color:#9DB089; }
+      .card { transition:box-shadow .12s; }
+      .card:hover { box-shadow:0 4px 12px rgba(31,41,55,.24) !important; }
+      .card:focus-visible, .root-shell button:focus-visible, .root-shell a:focus-visible, .root-shell select:focus-visible { outline:3px solid #1D6FB8 !important; outline-offset:1px; }
+      .btn.main { background:${C.green}; border-color:${C.green}; color:#fff !important; font-weight:600; }
+      .btn.main:hover { background:${C.greenDark}; border-color:${C.greenDark}; }
+      .hdr { background:#2B4A17; border-bottom-color:#2B4A17 !important; }
+      .hdr h1, .hdr-info { color:#fff !important; }
+      .hdr .btn:not(.main) { background:rgba(255,255,255,.1); border-color:rgba(255,255,255,.32); color:#fff !important; }
+      .hdr .btn:not(.main):hover { background:rgba(255,255,255,.22); }
+      .hdr .btn.main { background:#fff; border-color:#fff; color:#2B4A17 !important; }
+      .hdr .btn.main:hover { background:#E8F1DE; }
       .btn:disabled { opacity:.4; }
       .entity-pill { border:1px solid ${C.border}; background:#fff; color:#666; }
       .entity-pill.active { color:#fff; }
@@ -1024,11 +1035,12 @@ function TicketCard({ p, notif, isRunning, rate, dragging, onQuickRequest, onAdd
     onDragStart: e => { try { e.dataTransfer.setData("text/plain", p.id); } catch (x) {} onDragStart && onDragStart(); },
     onDragEnd,
     onClick: onOpen,
-    className: "card",
+    className: "card", tabIndex: 0,
+    onKeyDown: e => { if (e.key === "Enter" && e.target === e.currentTarget) onOpen(); },
     style: {
-      border: `1px solid ${tint.border}`, borderRadius: 4, background: tint.bg,
-      padding: "8px 12px", cursor: p.pending ? "default" : "grab", opacity: dragging ? 0.4 : (p.pending ? 0.55 : 1),
-      boxShadow: notif ? "inset 3px 0 0 " + C.green : "none"
+      border: `1px solid ${tint.border}`, borderLeft: `5px solid ${tint.edge}`, borderRadius: 6, background: tint.bg,
+      padding: "9px 12px 9px 10px", cursor: p.pending ? "default" : "grab", opacity: dragging ? 0.4 : (p.pending ? 0.55 : 1),
+      boxShadow: notif ? "0 0 0 2px " + C.green + ", 0 2px 6px rgba(31,41,55,.18)" : "0 1px 3px rgba(31,41,55,.16)"
     }
   },
     notif ? h("div", {
@@ -1039,8 +1051,8 @@ function TicketCard({ p, notif, isRunning, rate, dragging, onQuickRequest, onAdd
     h("div", { style: { display: "flex", alignItems: "flex-start", gap: 6 } },
       h("h3", {
         title: p.project,
-        style: { fontWeight: 700, fontSize: 15, lineHeight: 1.25, color: "#333", flex: 1, minWidth: 0,
-                 overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
+        style: { fontWeight: 700, fontSize: 15, lineHeight: 1.3, color: "#111827", flex: 1, minWidth: 0, overflowWrap: "anywhere",
+                 display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }
       }, p.project),
       p.priority ? h(Chip, {
         spec: PRIORITY_CHIP[p.priority] || PRIORITY_CHIP[""],
@@ -1051,7 +1063,7 @@ function TicketCard({ p, notif, isRunning, rate, dragging, onQuickRequest, onAdd
       style: { display: "flex", alignItems: "center", gap: 6, marginTop: 3 }
     },
       p.from ? h("span", {
-        style: { fontSize: 13, color: "#666", overflow: "hidden",
+        style: { fontSize: 13, color: "#4B5563", overflow: "hidden",
                  textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
         title: p.email || p.from
       }, p.from) : null,
@@ -1075,7 +1087,7 @@ function TicketCard({ p, notif, isRunning, rate, dragging, onQuickRequest, onAdd
         `${p.lastRequest.user} · ${fmtRelative(p.lastRequest.at)}`)
     ) : null,
     p.message ? h("div", {
-      style: { fontSize: 12, color: "#7A7A7A", marginTop: 3, lineHeight: 1.4,
+      style: { fontSize: 12, color: "#56606B", marginTop: 3, lineHeight: 1.4,
                display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" },
       title: p.message
     }, p.message) : null,
@@ -1171,12 +1183,13 @@ function ProjectCard({ p, steps, reqStat, fb, onOpenFeedback, notif, dragging, i
     },
     onDrop: ticketDrag ? (e => { e.preventDefault(); e.stopPropagation(); if (!p.pending) onTicketDrop(); }) : undefined,
     onClick: onOpen,
-    className: "card",
+    className: "card", tabIndex: 0,
+    onKeyDown: e => { if (e.key === "Enter" && e.target === e.currentTarget) onOpen(); },
     style: {
       outline: ticketTarget ? `3px solid ${C.green}` : "none",
-      border: `1px solid ${tint.border}`, borderRadius: 4, background: tint.bg,
-      padding: "8px 12px", cursor: p.pending ? "default" : "grab", opacity: dragging ? 0.4 : (p.pending ? 0.55 : 1),
-      boxShadow: notif ? "inset 3px 0 0 " + C.green : "none"
+      border: `1px solid ${tint.border}`, borderLeft: `5px solid ${tint.edge}`, borderRadius: 6, background: tint.bg,
+      padding: "9px 12px 9px 10px", cursor: p.pending ? "default" : "grab", opacity: dragging ? 0.4 : (p.pending ? 0.55 : 1),
+      boxShadow: notif ? "0 0 0 2px " + C.green + ", 0 2px 6px rgba(31,41,55,.18)" : "0 1px 3px rgba(31,41,55,.16)"
     }
   },
     notif ? h("div", {
@@ -1187,7 +1200,7 @@ function ProjectCard({ p, steps, reqStat, fb, onOpenFeedback, notif, dragging, i
     h("div", { style: { display: "flex", alignItems: "flex-start", gap: 6 } },
       h("h3", {
         title: p.project,
-        style: { fontWeight: 700, fontSize: 15, lineHeight: 1.25, color: "#333", flex: 1, minWidth: 0 }
+        style: { fontWeight: 700, fontSize: 15, lineHeight: 1.3, color: "#111827", flex: 1, minWidth: 0 }
       }, p.project),
       p.entity ? h("span", {
         title: `${p.entity} project`,
@@ -1203,7 +1216,7 @@ function ProjectCard({ p, steps, reqStat, fb, onOpenFeedback, notif, dragging, i
       }, p.priority) : null
     ),
     (p.owner || p.minutes || isRunning) ? h("div", {
-      style: { display: "flex", alignItems: "center", gap: 6, marginTop: 3, fontSize: 13, color: "#666" }
+      style: { display: "flex", alignItems: "center", gap: 6, marginTop: 3, fontSize: 13, color: "#4B5563" }
     },
       p.owner ? h("span", {
         style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
@@ -1250,7 +1263,7 @@ function ProjectCard({ p, steps, reqStat, fb, onOpenFeedback, notif, dragging, i
     ) : null,
     notes ? h("div", {
       title: notes,
-      style: { fontSize: 11, marginTop: 4, color: "#636363", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
+      style: { fontSize: 11, marginTop: 4, color: "#4B5563", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
     }, notes) : null,
     h("div", {
       style: { display: "flex", alignItems: "center", gap: 6, marginTop: 6 }
@@ -5072,7 +5085,7 @@ function ProjectBoard() {
     /* header bar */
     h("div", { className: "hdr", style: { padding: "8px 16px", borderBottom: `1px solid ${C.borderLight}`,
                         display: "flex", alignItems: "center", gap: 12, flex: "none" } },
-      h("h1", { style: { fontSize: 18, fontWeight: 500, color: "#3a3a3a" } }, "Tech Projects"),
+      h("h1", { style: { fontSize: 19, fontWeight: 700, color: "#1F2937" } }, "Tech Projects"),
 
       h("div", { className: "hdr-info", style: { marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: C.muted } },
         h("span", null,
@@ -5149,7 +5162,7 @@ function ProjectBoard() {
       })(),
 
       h("button", {
-        className: "btn", onClick: () => setAdding(true),
+        className: "btn main", onClick: () => setAdding(true),
         title: "Add a new project as a row at the bottom of the Projects tab.",
         style: { padding: "4px 10px", fontSize: 12, display: "flex", alignItems: "center", gap: 6, color: "#555" }
       }, h(Plus, { style: { width: 14, height: 14 } }), "New project"),
@@ -5164,7 +5177,7 @@ function ProjectBoard() {
       h("button", {
         className: "btn", onClick: () => setShowHelp(true),
         title: "How to use this board",
-        style: { padding: "4px 8px", display: "flex", alignItems: "center", color: "#fff", background: C.green, borderColor: C.green }
+        style: { padding: "4px 8px", display: "flex", alignItems: "center", color: "#555" }
       }, h(HelpCircle, { style: { width: 16, height: 16 } })),
 
       window.tpSignOut ? h("button", {
@@ -5268,8 +5281,8 @@ function ProjectBoard() {
     ),
 
     /* lanes */
-    h("div", { style: { flex: 1, minHeight: 0, display: "flex", overflowX: "auto",
-                        alignItems: "stretch", borderTop: `1px solid ${C.borderLight}` } },
+    h("div", { style: { flex: 1, minHeight: 0, display: "flex", overflowX: "auto", gap: 10, paddingRight: 10,
+                        alignItems: "stretch", borderTop: `1px solid ${C.border}`, background: C.page } },
       lanes.map(laneId => {
         const meta   = LANE_META[laneId] || { name: laneId || "No status", tint: "#fff" };
         const isPool = !!meta.pool;
@@ -5280,30 +5293,27 @@ function ProjectBoard() {
         return h("div", {
           key: laneId || "__none", className: "lane" + (isPool ? " pool" : ""),
           style: {
-            flex: "none", width: 300, display: "flex", flexDirection: "column",
-            height: "100%", minHeight: 0, borderRight: `1px solid ${C.border}`,
-            background: meta.tint,
-            ...(isPool ? { position: "sticky", left: 0, zIndex: 20, boxShadow: "3px 0 6px rgba(0,0,0,.06)" } : null)
+            flex: "none", width: isPool ? 300 : 290, display: "flex", flexDirection: "column",
+            minHeight: 0, background: meta.tint, overflow: "hidden",
+            ...(isPool ? { height: "100%", position: "sticky", left: 0, zIndex: 20, borderRight: `1px solid ${C.border}`, boxShadow: "3px 0 8px rgba(31,41,55,.12)" }
+                       : { height: "calc(100% - 20px)", margin: "10px 0", border: `1px solid ${C.border}`, borderTop: `4px solid ${meta.edge || C.muted}`, borderRadius: 8 })
           }
         },
           /* lane header — skipped for the pool lane, whose card area opens
              with the RequestNudges panel and needs no "No status · N
              projects" label of its own above it */
           isPool ? null : h("div", {
-            style: { padding: "8px 12px", borderBottom: `1px solid ${C.border}`, flex: "none",
-                     position: "sticky", top: 0, zIndex: 5, background: meta.tint }
+            style: { padding: "9px 12px", borderBottom: `1px solid ${C.border}`, flex: "none", background: "#fff" }
           },
-            h("div", { style: { display: "flex", alignItems: "center", justifyContent: "center", gap: 8 } },
-              h(Chip, { spec: STATUS_CHIP[laneId] || STATUS_CHIP[""] }, meta.name)
-            ),
-            h("div", {
-              title: filtering && shown.length !== all.length
-                ? `${all.length} total in this column; ${shown.length} match the current search/entity/owner filter`
-                : `${all.length} ${laneId === TS_LANE ? "ticket" : "project"}${all.length === 1 ? "" : "s"} in this column`,
-              style: { fontSize: 12, textAlign: "center", marginTop: 4, color: C.muted }
-            },
-              all.length, laneId === TS_LANE ? " ticket" : " project", all.length === 1 ? "" : "s",
-              filtering && shown.length !== all.length ? ` · ${shown.length} shown` : ""
+            h("div", { style: { display: "flex", alignItems: "center", gap: 8 } },
+              h("h2", { style: { fontSize: 15, fontWeight: 700, color: "#111827", margin: 0 } }, meta.name),
+              h("span", {
+                title: filtering && shown.length !== all.length
+                  ? `${all.length} total in this column; ${shown.length} match the current search/entity/owner filter`
+                  : `${all.length} ${laneId === TS_LANE ? "ticket" : "project"}${all.length === 1 ? "" : "s"} in this column`,
+                style: { marginLeft: "auto", fontSize: 12, fontWeight: 700, lineHeight: "20px", padding: "0 9px", borderRadius: 9999,
+                         background: meta.edge || C.muted, color: "#fff" }
+              }, filtering && shown.length !== all.length ? `${shown.length} of ${all.length}` : all.length)
             ),
             laneId === TS_LANE ? h("button", {
               onClick: () => setAddingTicket(true),
@@ -5371,7 +5381,7 @@ function ProjectBoard() {
               return text ? h("div", {
                 style: { height: 64, border: `1px dashed ${C.border}`, borderRadius: 4,
                          display: "flex", alignItems: "center", justifyContent: "center",
-                         fontSize: 12, textAlign: "center", padding: "0 8px", color: "#AAA" }
+                         fontSize: 12, textAlign: "center", padding: "0 8px", color: "#6B7280" }
               }, text) : null;
             })(),
 
