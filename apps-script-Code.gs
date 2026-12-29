@@ -253,8 +253,34 @@ function lock_(fn) {
   lock.waitLock(20000);
   try { return fn(); } finally { lock.releaseLock(); }
 }
+/** Always starts with a letter: an id like "1234567e89012345" would be turned into a number by Sheets. */
 function uuid_() {
-  return Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+  return letterId_(Utilities.getUuid().replace(/-/g, '').slice(0, 16));
+}
+function letterId_(s) { return /^\d/.test(s) ? 'a' + s.slice(1) : s; }
+/**
+ * Typed text for a cell. Sheets would turn "=..." or "+..." into a formula and
+ * "1/2" or "0012" into a date or number; a leading apostrophe (which Sheets
+ * does not show or return) keeps it exactly as typed.
+ */
+function cellText_(v) {
+  var s = str_(v);
+  return /^[=+\-@'.$(%\d]/.test(s) || /^(true|false)$/i.test(s) ? "'" + s : s;
+}
+/** A web address, "www.site.com" gets https:// in front; '' when it is not one. */
+function webUrl_(v) {
+  var s = str_(v);
+  if (/^https?:\/\/\S+$/i.test(s)) return s;
+  return /^[\w\-]+(\.[\w\-]+)*\.[a-z]{2,}([\/?#:]\S*)?$/i.test(s) ? 'https://' + s : '';
+}
+/** True once an hour per name: for set-up checks that need not run on every read. */
+function onceAnHour_(name) {
+  try {
+    var c = CacheService.getScriptCache();
+    if (c.get('setup_' + name)) return false;
+    c.put('setup_' + name, '1', 3600);
+  } catch (e) {}
+  return true;
 }
 /**
  * Id for a new row. The board sends its own id with everything it adds, and
@@ -264,7 +290,7 @@ function uuid_() {
  */
 function newRowId_(req) {
   var s = req && req.newId;
-  return typeof s === 'string' && /^[a-f0-9]{24}$/.test(s) ? s : uuid_();
+  return typeof s === 'string' && /^[a-f0-9]{24}$/.test(s) ? letterId_(s) : uuid_();
 }
 /**
  * Write one new row. If anything fails half way, the row is emptied again, so
@@ -337,6 +363,7 @@ function reqLast_(sh) {
 function ensureHelperColumns_(sh) {
   if (HELPERS_DONE_) return;
   HELPERS_DONE_ = true;
+  if (sh.getMaxColumns() >= CX.moreLinks && !onceAnHour_('projects')) return;
   var need = Math.max(CX.moreLinks, sh.getLastColumn());
   if (sh.getMaxColumns() < need) {
     sh.insertColumnsAfter(sh.getMaxColumns(), need - sh.getMaxColumns());
@@ -374,7 +401,7 @@ function ensureHelperColumns_(sh) {
 function stampProjectEvent_(sh, row, byWhom, desc) {
   sh.getRange(row, CX.lastEventAt).setValue(cellTime_(new Date())).setNumberFormat('yyyy-mm-dd hh:mm');
   sh.getRange(row, CX.lastEventBy).setValue(byWhom || 'unknown');
-  sh.getRange(row, CX.lastEventDesc).setValue(str_(desc));
+  sh.getRange(row, CX.lastEventDesc).setValue(cellText_(desc));
 }
 /**
  * Stamp a UUID on any row that has a project name but no id.
@@ -387,11 +414,17 @@ function stampIds_(sh, lastRow) {
   var ids   = range.getValues();
   var names = sh.getRange(HEADER_ROW + 1, CX.project, n, 1).getValues();
   var dirty = false;
+  var seen = {};
   for (var i = 0; i < n; i++) {
+    // A row copied in the sheet brings its hidden id along: the lower one is
+    // the copy and gets its own id, so changes to it do not go to the original.
+    var idNow = str_(ids[i][0]);
+    if (idNow && seen[idNow]) ids[i][0] = '';
+    if (idNow) seen[idNow] = true;
     var hasName = str_(names[i][0]) !== '';
     var hasId   = str_(ids[i][0])   !== '';
     if (hasName && !hasId) { ids[i][0] = uuid_(); dirty = true; }
-    if (!hasName && hasId) { ids[i][0] = '';      dirty = true; }
+    if (!hasName && (hasId || idNow)) { ids[i][0] = ''; dirty = true; }
   }
   if (dirty) range.setValues(ids);
   return ids;
@@ -456,7 +489,6 @@ function msSheet_() {
     sh.setColumnWidth(MS.name, 260);
     sh.setColumnWidth(MS.note, 320);
     var rows = Math.max(1, sh.getMaxRows() - 4);
-    sh.getRange(5, MS.done, rows, 1).insertCheckboxes();
     sh.getRange(5, MS.doneAt, rows, 1).setNumberFormat('yyyy-mm-dd hh:mm');
     sh.getRange(5, MS.due, rows, 1).setNumberFormat('yyyy-mm-dd');
   }
@@ -569,13 +601,13 @@ function pb_addMilestone(req) {
     }
     var row = Math.max(last + 1, first);
     sh.getRange(row, MS.projId).setValue(projId);
-    sh.getRange(row, MS.project).setValue(pname);
+    sh.getRange(row, MS.project).setValue(cellText_(pname));
     sh.getRange(row, MS.order).setValue(maxOrder + 1);
-    sh.getRange(row, MS.name).setValue(name);
+    sh.getRange(row, MS.name).setValue(cellText_(name));
     sh.getRange(row, MS.done).insertCheckboxes().setValue(false);
     var due = msDue_(req.due);
     if (due) sh.getRange(row, MS.due).setValue(due).setNumberFormat('yyyy-mm-dd');
-    sh.getRange(row, MS.note).setValue(str_(req.note));
+    sh.getRange(row, MS.note).setValue(cellText_(req.note));
     sh.getRange(row, MS.by).setValue(me || '');
     sh.getRange(row, MS.id).setValue(newId);                      // last: this marks the row as complete
     SpreadsheetApp.flush();
@@ -600,7 +632,7 @@ function pb_updateMilestone(req) {
     if (req.name !== undefined) {
       var nm = str_(req.name);
       if (!nm) throw new Error('The milestone needs a name.');
-      sh.getRange(row, MS.name).setValue(nm);
+      sh.getRange(row, MS.name).setValue(cellText_(nm));
     }
     if (req.done !== undefined) {
       var d = req.done === true;
@@ -613,7 +645,7 @@ function pb_updateMilestone(req) {
       if (due) sh.getRange(row, MS.due).setValue(due).setNumberFormat('yyyy-mm-dd');
       else sh.getRange(row, MS.due).clearContent();
     }
-    if (req.note !== undefined) sh.getRange(row, MS.note).setValue(str_(req.note));
+    if (req.note !== undefined) sh.getRange(row, MS.note).setValue(cellText_(req.note));
     SpreadsheetApp.flush();
     return pb_getBoard();
   });
@@ -633,7 +665,7 @@ function pb_removeMilestone(req) {
     if (!canEditMilestones_(str_(sh.getRange(row, MS.projId).getValue()), me)) {
       throw new Error('Only the project collaborators and admins can remove milestones.');
     }
-    sh.deleteRow(row);
+    deleteRequestRow_(sh, row);
     SpreadsheetApp.flush();
     return pb_getBoard();
   });
@@ -821,10 +853,16 @@ function pb_getDoneTickets() {
     for (var q = 0; q < rv.length; q++) {
       var pid = str_(rv[q][REQ.projId - 1]);
       if (pid.indexOf('ts:') !== 0) continue;
-      if (str_(rv[q][REQ.type - 1]) === 'note') continue;
+      var pics = [];
+      try { pics = JSON.parse(str_(rv[q][REQ.images - 1]) || '[]'); } catch (eP) {}
+      if (!Array.isArray(pics)) pics = [];
+      var isNote = str_(rv[q][REQ.type - 1]) === 'note';
+      if (isNote && !pics.length) continue;            // text notes stay in the ticket's own history
       var rat = rv[q][REQ.at - 1];
       (threads[pid] = threads[pid] || []).push({
         user: str_(rv[q][REQ.user - 1]),
+        kind: isNote ? 'note' : '',
+        images: pics,
         at  : rat instanceof Date ? rat.getTime() : null,
         note: str_(rv[q][REQ.note - 1]).replace(/￼/g, ' ').replace(/[ \t]+/g, ' ').trim()
       });
@@ -1285,6 +1323,7 @@ function reqSheet_raw_() {
       .setBackground('#E8F1DE');
     sh.setFrozenRows(1);
   }
+  if (sh.getMaxColumns() >= REQ.type && !onceAnHour_('requests')) return sh;
   // Older tabs (created before threading/Done/images/edit existed) get the
   // new columns added here, same ensure-not-overwrite pattern as Work Log's
   // Entity column and the Tech Support tab's board-owned columns.
@@ -1769,7 +1808,7 @@ function ensureKnownPerson_(email) {
       if (str_(vals[i][0]).toLowerCase() === e) return;   // already known
     }
   }
-  sh.getRange(sh.getLastRow() + 1, 1).setValue(email);
+  sh.getRange(sh.getLastRow() + 1, 1).setValue(cellText_(email));
 }
 /**
  * Remove one email from the People tab, by hand — the other half of "editable
@@ -1789,7 +1828,7 @@ function pb_removePerson(req) {
     if (last >= 1) {
       var vals = sh.getRange(1, 1, last, 1).getValues();
       for (var i = vals.length - 1; i >= 0; i--) {
-        if (str_(vals[i][0]).toLowerCase() === e) sh.deleteRow(1 + i);
+        if (str_(vals[i][0]).toLowerCase() === e) deleteRequestRow_(sh, 1 + i);
       }
     }
     return pb_getBoard();
@@ -2324,10 +2363,10 @@ function pb_addRequest(req) {
     var postedAt = new Date();
     addRow_(sh, row, function () {
     sh.getRange(row, REQ.projId).setValue(projId);
-    sh.getRange(row, REQ.project).setValue(pname);
+    sh.getRange(row, REQ.project).setValue(cellText_(pname));
     sh.getRange(row, REQ.user).setValue(me);
     sh.getRange(row, REQ.at).setValue(cellTime_(postedAt)).setNumberFormat('yyyy-mm-dd hh:mm');
-    sh.getRange(row, REQ.note).setValue(note);
+    sh.getRange(row, REQ.note).setValue(cellText_(note));
     if (parentId) sh.getRange(row, REQ.parentId).setValue(parentId);
     if (uploaded.length) sh.getRange(row, REQ.images).setValue(JSON.stringify(uploaded));
     // "Post as note": a plain history entry, not a request — see REQ.type.
@@ -2457,7 +2496,7 @@ function pb_editRequest(req) {
     var me = userEmail_() || 'unknown';
     if (author !== me) throw new Error('You can only edit your own requests.');
     var projId = str_(sh.getRange(row, REQ.projId).getValue());
-    sh.getRange(row, REQ.note).setValue(note);
+    sh.getRange(row, REQ.note).setValue(cellText_(note));
     if (finalImages.length) {
       sh.getRange(row, REQ.images).setValue(JSON.stringify(finalImages));
     } else {
@@ -2469,7 +2508,7 @@ function pb_editRequest(req) {
   });
 }
 /**
- * Delete one row of the Requests tab even when a filter on the tab hides it.
+ * Delete one row of any tab even when a filter on the tab hides it.
  * Apps Script silently does nothing when asked to delete a row that a sheet
  * filter hides (found 2026-12-06: Delete on the board "worked" but the row
  * stayed). So when the row is hidden, the filter is taken off, the row is
@@ -2762,7 +2801,7 @@ function pb_startTimer(req) {
     var row = sh.getLastRow() + 1;
     sh.getRange(row, LOG.id).setValue(newId);
     sh.getRange(row, LOG.projId).setValue(projId);
-    sh.getRange(row, LOG.project).setValue(pname);
+    sh.getRange(row, LOG.project).setValue(cellText_(pname));
     sh.getRange(row, LOG.user).setValue(me);
     sh.getRange(row, LOG.start).setValue(cellTime_(now));
     sh.getRange(row, LOG.start).setNumberFormat('yyyy-mm-dd hh:mm');
@@ -2797,7 +2836,7 @@ function pb_startAdhoc(req) {
     var row = sh.getLastRow() + 1;
     sh.getRange(row, LOG.id).setValue(newId);
     sh.getRange(row, LOG.projId).setValue('adhoc-' + uuid_());
-    sh.getRange(row, LOG.project).setValue(label);
+    sh.getRange(row, LOG.project).setValue(cellText_(label));
     sh.getRange(row, LOG.user).setValue(me);
     sh.getRange(row, LOG.start).setValue(cellTime_(now));
     sh.getRange(row, LOG.start).setNumberFormat('yyyy-mm-dd hh:mm');
@@ -2845,7 +2884,7 @@ function pb_stopTimer(req) {
       sh.getRange(e.row, LOG.end).setValue(cellTime_(now));
       sh.getRange(e.row, LOG.minutes).setValue(minutesBetween_(e.start, now.getTime()));
       if (reqNote) {
-        sh.getRange(e.row, LOG.note).setValue(reqNote);
+        sh.getRange(e.row, LOG.note).setValue(cellText_(reqNote));
         if (reqNote !== e.note) maybePostRequest_(e.projId, reqNote);
       }
     });
@@ -2863,7 +2902,7 @@ function pb_cancelTimer() {
     var open = readLog_().filter(function (e) { return !e.end && e.user === me; });
     // Delete bottom-up so earlier row numbers stay valid.
     open.sort(function (a, b) { return b.row - a.row; })
-        .forEach(function (e) { sh.deleteRow(e.row); });
+        .forEach(function (e) { deleteRequestRow_(sh, e.row); });
     SpreadsheetApp.flush();
     return pb_getBoard();
   });
@@ -2981,6 +3020,7 @@ function tsTab_() {
   var ss = ss_();
   var sh = ss.getSheetByName(TS_TAB_NAME);
   if (!sh) return null;
+  if (sh.getMaxColumns() >= TSB.projId && !onceAnHour_('tickets')) return sh;
   // Add each header if it's not there yet. Never touch anything else.
   ensureTsHeader_(sh, TSB.priority, TS_PRIO_HEADER);
   ensureTsHeader_(sh, TSB.owner, TS_OWNER_HEADER);
@@ -3113,7 +3153,7 @@ function normPriority_(v) {
 function ts_openUrl_(openCell, msgId) {
   var s = str_(openCell);
   var m = /HYPERLINK\("([^"]+)"/i.exec(s);
-  if (m) return m[1];
+  if (m) return webUrl_(m[1]);
   if (/^https?:\/\//i.test(s)) return s;
   if (!msgId || msgId.indexOf('manual-') === 0) return '';
   return 'https://mail.google.com/mail/u/0/#all/' + msgId;
@@ -3236,7 +3276,7 @@ function pb_setTicketAsker(req) {
       }
     }
     if (!person || person === sender) {
-      if (found) ash.deleteRow(found);
+      if (found) deleteRequestRow_(ash, found);
     } else if (found) {
       ash.getRange(found, AL.person, 1, 3).setValues([[person, userEmail_(), cellTime_(new Date())]]);
       ash.getRange(found, AL.at).setNumberFormat('yyyy-mm-dd hh:mm');
@@ -3265,7 +3305,7 @@ function pb_setTicketOwner(req) {
     var msgId = str_(req.id).replace(/^ts:/, '');
     var row = tsRowOfMsgId_(sh, msgId);
     if (!row) throw new Error('That ticket is no longer in the Tech Support tab.');
-    sh.getRange(row, TSB.owner).setValue(str_(req.value));
+    sh.getRange(row, TSB.owner).setValue(cellText_(req.value));
     SpreadsheetApp.flush();
     return pb_getBoard();
   });
@@ -3285,7 +3325,7 @@ function pb_setTicketNotes(req) {
     var msgId = str_(req.id).replace(/^ts:/, '');
     var row = tsRowOfMsgId_(sh, msgId);
     if (!row) throw new Error('That ticket is no longer in the Tech Support tab.');
-    sh.getRange(row, TSB.notes).setValue(str_(req.value));
+    sh.getRange(row, TSB.notes).setValue(cellText_(req.value));
     SpreadsheetApp.flush();
     return pb_getBoard();
   });
@@ -3436,7 +3476,7 @@ function pb_setTicketDone(req) {
       if (bellTo.length) {
         var nsh = noticeSheet_();
         var rows = bellTo.map(function (to) {
-          return [uuid_(), msgId, linkedId, subject, subject, to, msg, by, cellTime_(new Date()), '', ticketBody];
+          return [uuid_(), msgId, linkedId, cellText_(subject), cellText_(subject), to, cellText_(msg), by, cellTime_(new Date()), '', cellText_(ticketBody)];
         });
         nsh.getRange(nsh.getLastRow() + 1, 1, rows.length, NOTICE_HEADERS.length).setValues(rows);
         nsh.getRange(nsh.getLastRow() - rows.length + 1, NT.at, rows.length, 2).setNumberFormat('yyyy-mm-dd hh:mm');
@@ -3447,7 +3487,7 @@ function pb_setTicketDone(req) {
       if (msg && !bellTo.length) {
         var keep = noticeSheet_();
         keep.getRange(keep.getLastRow() + 1, 1, 1, NOTICE_HEADERS.length)
-          .setValues([[uuid_(), msgId, linkedId, subject, subject, '', msg, by, cellTime_(new Date()), '', ticketBody]]);
+          .setValues([[uuid_(), msgId, linkedId, cellText_(subject), cellText_(subject), '', cellText_(msg), by, cellTime_(new Date()), '', cellText_(ticketBody)]]);
         keep.getRange(keep.getLastRow(), NT.at, 1, 1).setNumberFormat('yyyy-mm-dd hh:mm');
       }
       cleanEmails_(nt.email, by.toLowerCase()).forEach(function (to) {
@@ -3460,10 +3500,9 @@ function pb_setTicketDone(req) {
       });
     }
     SpreadsheetApp.flush();
-    if (mailFailed.length) {
-      throw new Error('Marked done, but this email could not be sent: ' + mailFailed.join('; '));
-    }
-    return pb_getBoard();
+    var doneBoard = pb_getBoard();
+    if (mailFailed.length) doneBoard.warning = 'The ticket is marked done, but this email could not be sent: ' + mailFailed.join('; ');
+    return doneBoard;
   });
 }
 /**
@@ -3498,7 +3537,7 @@ function pb_setTicketProject(req) {
     if (!row) throw new Error('That ticket is no longer in the Tech Support tab.');
     var ref = resolveProjectRef_(req.projectId);
     sh.getRange(row, TSB.projId).setValue(ref.id);
-    sh.getRange(row, TSB.projName).setValue(ref.name);
+    sh.getRange(row, TSB.projName).setValue(cellText_(ref.name));
     SpreadsheetApp.flush();
     return pb_getBoard();
   });
@@ -3542,16 +3581,16 @@ function pb_ticketToProject(req) {
     var row = sh.getLastRow() + 1;
     addRow_(sh, row, function () {
     sh.getRange(row, REQ.projId).setValue(projId);
-    sh.getRange(row, REQ.project).setValue(pname);
+    sh.getRange(row, REQ.project).setValue(cellText_(pname));
     sh.getRange(row, REQ.user).setValue(me);
     sh.getRange(row, REQ.at).setValue(cellTime_(new Date())).setNumberFormat('yyyy-mm-dd hh:mm');
-    sh.getRange(row, REQ.note).setValue(note);
+    sh.getRange(row, REQ.note).setValue(cellText_(note));
     sh.getRange(row, REQ.id).setValue(newId);                     // last: this marks the row as complete
     });
     stampProjectEvent_(psh, projRow, me, note);
     // Link the ticket to this project (same two cells pb_setTicketProject writes).
     tsh.getRange(trow, TSB.projId).setValue(projId);
-    tsh.getRange(trow, TSB.projName).setValue(pname);
+    tsh.getRange(trow, TSB.projName).setValue(cellText_(pname));
     SpreadsheetApp.flush();
     return pb_getBoard();
   });
@@ -3589,36 +3628,37 @@ function pb_addTicket(req) {
                      'Project', '_projId'];
       sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
       sh.setFrozenRows(1);
-      sh.getRange(2, TSB.done, sh.getMaxRows() - 1, 1).insertCheckboxes();
     }
     var subject = str_(req && req.subject);
     if (!subject) throw new Error('The request needs a short description.');
+    var link = webUrl_(req.link);
+    if (str_(req.link) && !link) throw new Error('The link is not a web address.');
     var row = sh.getLastRow() + 1;
     var pref = resolveProjectRef_(req.projectId);                 // may refuse: before anything is written
     addRow_(sh, row, function () {
     sh.getRange(row, TSB.received).setValue(cellTime_(new Date())).setNumberFormat('yyyy-mm-dd hh:mm');
-    sh.getRange(row, TSB.from).setValue(str_(req.from));
+    sh.getRange(row, TSB.from).setValue(cellText_(req.from));
     // Who submitted it in the app, so the board can show this ticket to them.
     sh.getRange(row, TSB.email).setValue(userEmail_() || '');
-    sh.getRange(row, TSB.subject).setValue(subject);
-    sh.getRange(row, TSB.message).setValue(str_(req.message));
-    if (str_(req.link)) {
-      var u = str_(req.link);
+    sh.getRange(row, TSB.subject).setValue(cellText_(subject));
+    sh.getRange(row, TSB.message).setValue(cellText_(req.message));
+    if (link) {
+      var u = link;
       sh.getRange(row, TSB.link).setValue('=HYPERLINK("' + u.replace(/"/g, '%22') + '","link")');
     }
-    sh.getRange(row, TSB.notes).setValue(str_(req.notes));
+    sh.getRange(row, TSB.notes).setValue(cellText_(req.notes));
     sh.getRange(row, TSB.done).insertCheckboxes().setValue(false);
     sh.getRange(row, TSB.priority).setValue(normPriority_(req.priority));
-    sh.getRange(row, TSB.owner).setValue(str_(req.owner));
+    sh.getRange(row, TSB.owner).setValue(cellText_(req.owner));
     sh.getRange(row, TSB.projId).setValue(pref.id);
-    sh.getRange(row, TSB.projName).setValue(pref.name);
+    sh.getRange(row, TSB.projName).setValue(cellText_(pref.name));
     if (uploaded.length) {
       var rsh = reqSheet_();
       var rrow = rsh.getLastRow() + 1;
       addRow_(rsh, rrow, function () {
       rsh.getRange(rrow, REQ.id).setValue(uuid_());
       rsh.getRange(rrow, REQ.projId).setValue('ts:' + id);
-      rsh.getRange(rrow, REQ.project).setValue(subject);
+      rsh.getRange(rrow, REQ.project).setValue(cellText_(subject));
       rsh.getRange(rrow, REQ.user).setValue(userEmail_() || 'unknown');
       rsh.getRange(rrow, REQ.at).setValue(cellTime_(new Date())).setNumberFormat('yyyy-mm-dd hh:mm');
       rsh.getRange(rrow, REQ.note).setValue('');
@@ -3665,7 +3705,8 @@ function setFieldRaw_(sh, req) {
     // Read before writing, only so a collaborator event can compare — see
     // below. Every other field write is unaffected by this.
     var oldValue = str_(sh.getRange(row, col).getValue());
-    sh.getRange(row, col).setValue(req.value);
+    if (req.field === 'status' && str_(req.value) === TS_LANE) throw new Error('"Tech Support" is only for support tickets.');
+    sh.getRange(row, col).setValue(req.field === 'priority' ? str_(req.value) : cellText_(req.value));
     // Setting priority to Parking Lot always moves the card into the Wait
     // lane (relabelled "Parking Lot" in the UI, but "Wait" is still what's
     // stored in the Status column — see the note by PARKING_LOT_PRIORITY).
@@ -3814,6 +3855,7 @@ function pb_moveCard(req) {
     ensureHelperColumns_(sh);
     var row = rowOfId_(sh, req.id);
     if (!row) throw new Error('That project is no longer in the sheet — it may have been deleted.');
+    if (str_(req.status) === TS_LANE) throw new Error('"Tech Support" is only for support tickets.');
     var oldStatus = str_(sh.getRange(row, CX.status).getValue());
     sh.getRange(row, CX.status).setValue(req.status);
     if (str_(req.status) === PARKING_LOT_LANE) {
@@ -3880,24 +3922,24 @@ function pb_addProject(req) {
     var row = sh.getLastRow() + 1;
     var prio = '';
     addRow_(sh, row, function () {
-    sh.getRange(row, CX.project).setValue(name);
-    sh.getRange(row, CX.entity).setValue(str_(req.entity));
+    sh.getRange(row, CX.project).setValue(cellText_(name));
+    sh.getRange(row, CX.entity).setValue(cellText_(req.entity));
     // Same rule as pb_setField: a project created straight into Parking Lot
     // priority lands in the Wait lane, whatever status was passed in.
     prio = str_(req.priority);
     var status = prio.toUpperCase() === PARKING_LOT_PRIORITY ? PARKING_LOT_LANE : str_(req.status);
     sh.getRange(row, CX.status).setValue(status);
-    sh.getRange(row, CX.owner).setValue(str_(req.owner));
+    sh.getRange(row, CX.owner).setValue(cellText_(req.owner));
     sh.getRange(row, CX.priority).setValue(prio);
-    sh.getRange(row, CX.notes).setValue(str_(req.notes));
-    if (str_(req.collaborators)) sh.getRange(row, CX.collaborators).setValue(str_(req.collaborators));
+    sh.getRange(row, CX.notes).setValue(cellText_(req.notes));
+    if (str_(req.collaborators)) sh.getRange(row, CX.collaborators).setValue(cellText_(req.collaborators));
     if (str_(req.link)) {
-      var u = str_(req.link);
-      // A bare URL becomes a clickable link; anything else is written as-is.
-      if (/^https?:\/\/\S+$/i.test(u)) {
+      var u = webUrl_(req.link);
+      // A web address becomes a clickable link; anything else is kept as text.
+      if (u) {
         sh.getRange(row, CX.link).setValue('=HYPERLINK("' + u.replace(/"/g, '%22') + '","link")');
       } else {
-        sh.getRange(row, CX.link).setValue(u);
+        sh.getRange(row, CX.link).setValue(cellText_(req.link));
       }
     }
     sh.getRange(row, CX.id).setValue(newId);
@@ -3919,7 +3961,7 @@ function pb_addProject(req) {
 var FEEDBACK_CONFIG = {
   tab: 'FEEDBACK',
   app: 'Tech Projects',
-  version: '95',             // update when the board version changes
+  version: '96',             // update when the board version changes
   language: 'en',
   mailTo: 'cttechsupportdev@gmail.com',
   maxChars: 500,             // longest free text kept
@@ -4083,17 +4125,17 @@ function pb_submitFeedback(p) {
   var key = 'fb_' + Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5,
     JSON.stringify([seg, q1s, q1n, q2s, q2n, q3])));
   if (cache.get(key)) return { ok: true };
-  cache.put(key, '1', 60);
   var tz = 'America/Los_Angeles';
   var now = new Date();
   var round = Utilities.formatDate(now, tz, 'yyyy-MM');
   var saved = lock_(function () {
+    if (cache.get(key)) return null;                 // the same click, saved while this one waited
     var ss = ss_();
     var sh = ss.getSheetByName(c.tab);
     if (!sh) {
       sh = ss.insertSheet(c.tab);
-      sh.getRange(1, 1).setValue('FEEDBACK: anonymous answers from the monthly feedback popup in the Tech Projects board. Written by the app only, do not edit the answer columns by hand.');
-      sh.getRange(2, 1).setValue('Nothing identifying is stored: no name, email, IP address, device or exact time. Do not share this tab outside the team.');
+      sh.getRange(1, 1).setValue('FEEDBACK: answers from the monthly feedback popup in the Tech Projects board. Written by the app only, do not edit the answer columns by hand.');
+      sh.getRange(2, 1).setValue('The sender is recorded in column S. Do not share this tab outside the team.');
       sh.getRange(3, 1).setValue('You fill Theme, Status, Reply shown in app and Linked change. Scores: 1 = Strongly disagree, 5 = Strongly agree. Every answer is also emailed to ' + c.mailTo + '.');
       sh.getRange(4, 1, 1, FEEDBACK_HEADERS.length).setValues([FEEDBACK_HEADERS])
         .setFontWeight('bold').setFontColor('#000000').setBackground(null);
@@ -4113,6 +4155,7 @@ function pb_submitFeedback(p) {
     sh.getRange(row, 6, 1, 8).setValues([[seg, c.q1.id, q1s, q1n, c.q2.id, q2s, q2n, q3]]);
     sh.getRange(row, 15).setValue('New'); sh.getRange(row, 19).setValue(CURRENT_USER_);
     SpreadsheetApp.flush();
+    cache.put(key, '1', 60);
     return sh.getSheetId();
   });
   if (saved === null) return { ok: true };   // over the monthly cap: ignore quietly
