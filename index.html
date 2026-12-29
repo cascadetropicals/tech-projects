@@ -26,8 +26,44 @@
 
   function getSession() { try { var s = JSON.parse(localStorage.getItem(KEY) || 'null'); return s && s.token ? s : null; } catch (e) { return null; } }
   function setSession(s) { try { if (s) localStorage.setItem(KEY, JSON.stringify(s)); else localStorage.removeItem(KEY); } catch (e) {} }
-  window.tpSignOut = function () { setSession(null); history.replaceState(null, '', location.pathname + location.search); location.reload(); };
-  if (location.hash === '#signout') { setSession(null); history.replaceState(null, '', location.pathname + location.search); }
+
+  /* One computer, several people: the saved copy of the board and changes that are
+     not sent yet belong to the person who made them (LAST). When someone else signs
+     in, that copy is removed and the unsent changes are put aside until the first
+     person signs in here again; they are never sent under another name. */
+  var LAST = 'tp_last_user', QUEUE = 'tp_queue_v1', BOARD = 'tp_board_v1', ASIDE = 'tp_aside:';
+  function get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function put(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+  function switchUser(from, to) {
+    window.tpLeaving = true;
+    try {
+      var keys = [], ops = [], failed = [], i;
+      for (i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+      keys.forEach(function (k) {
+        if (k.indexOf(QUEUE) !== 0) return;
+        try { var d = JSON.parse(get(k)); ops = ops.concat((Array.isArray(d) ? d : d && d.ops) || []); failed = failed.concat((d && d.failed) || []); } catch (e) {}
+        put(k, null);
+      });
+      if (ops.length || failed.length) {
+        try { var old = JSON.parse(get(ASIDE + from) || 'null'); if (old) { ops = old.ops.concat(ops); failed = old.failed.concat(failed); } } catch (e) {}
+        put(ASIDE + from, JSON.stringify({ ops: ops, failed: failed }));
+      }
+      var mine = get(ASIDE + to);
+      if (mine) { put(QUEUE + ':aside', mine); put(ASIDE + to, null); }
+    } catch (e) {}
+    put(BOARD, null); put(LAST, to);
+    location.reload();
+  }
+  var pageUser = (getSession() || {}).email || get(LAST) || '';
+  if ((getSession() || {}).email) put(LAST, pageUser);
+  window.tpSignOut = function () { window.tpLeaving = true; setSession(null); put(BOARD, null); history.replaceState(null, '', location.pathname + location.search); location.reload(); };
+  // Someone else signed in in another tab: follow.
+  window.addEventListener('storage', function (e) {
+    if (e.key !== KEY) return;
+    var now = (getSession() || {}).email || '';
+    if (now && pageUser && now !== pageUser) { window.tpLeaving = true; location.reload(); }
+  });
+  if (location.hash === '#signout') { setSession(null); put(BOARD, null); history.replaceState(null, '', location.pathname + location.search); }
   window.addEventListener('hashchange', function () { if (location.hash === '#signout') window.tpSignOut(); });
 
   function post(body) {
@@ -69,6 +105,8 @@
       signing = false;
       if (!r || !r.ok) { document.getElementById('tpErr').textContent = (r && r.error) || 'Sign-in failed.'; return; }
       setSession({ token: r.token, email: r.email, name: r.name, role: r.role });
+      if (pageUser && pageUser !== r.email) { switchUser(pageUser, r.email); return; }
+      pageUser = r.email; put(LAST, r.email);
       hideLogin();
       var q = queue; queue = []; q.forEach(send);
     }).catch(function () { signing = false; document.getElementById('tpErr').textContent = 'No connection. Try again.'; });
@@ -77,6 +115,7 @@
   function send(c) {
     var s = getSession();
     if (!s) { queue.push(c); showLogin(); return; }
+    if (pageUser && s.email && s.email !== pageUser) { window.tpLeaving = true; location.reload(); return; }
     post({ action: 'rpc', session: s.token, fn: c.fn, args: c.args }).then(function (r) {
       if (r && r.ok) { c.ok && c.ok.call(null, r.result, c.user); return; }
       if (r && r.error === 'SESSION_EXPIRED') { setSession(null); queue.push(c); showLogin('Please sign in again.'); return; }
@@ -190,6 +229,7 @@ const LinkIcon    = mkIcon('<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a
 const Check       = mkIcon('<polyline points="20 6 9 17 4 12"/>');
 const ImageIcon   = mkIcon('<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>');
 const Bell        = mkIcon('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>');
+const LogOut      = mkIcon('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>');
 const Users       = mkIcon('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>');
 
 /* ------------------------------------------------------------------ config */
@@ -327,6 +367,13 @@ const gs = (fn, ...args) => new Promise((resolve, reject) => {
 });
 
 const norm = s => String(s || "").trim();
+/** A web address ("www.site.com" gets https:// in front), "" when it is not one. Same rule as webUrl_ in Code.gs. */
+const webUrl = v => {
+  const s = norm(v);
+  if (/^https?:\/\/\S+$/i.test(s)) return s;
+  return /^[\w\-]+(\.[\w\-]+)*\.[a-z]{2,}([\/?#:]\S*)?$/i.test(s) ? "https://" + s : "";
+};
+const NOT_A_LINK = "This is not a web address. Example: https://docs.google.com/…";
 
 /* ------------------------------------------------------- write queue + cache
  * Every change is shown on screen at once and sent to the sheet in the
@@ -346,7 +393,7 @@ const newId = () => {
   let s = "";
   try { window.crypto.getRandomValues(new Uint8Array(12)).forEach(b => { s += b.toString(16).padStart(2, "0"); }); }
   catch (e) { while (s.length < 24) s += Math.floor(Math.random() * 16).toString(16); }
-  return s;
+  return "a" + s.slice(1);      // starts with a letter, so Sheets never reads it as a number
 };
 const lsGet = k => { try { return window.localStorage.getItem(k); } catch (e) { return null; } };
 const lsSet = (k, v) => { try { window.localStorage.setItem(k, v); return true; } catch (e) { return false; } };
@@ -361,6 +408,7 @@ function readBoardCache() {
   } catch (e) { return null; }
 }
 function saveBoardCache(b) {
+  if (window.tpLeaving) return;
   try { if (b && Array.isArray(b.projects)) lsSet(BOARD_KEY, JSON.stringify(b)); } catch (e) {}
 }
 
@@ -379,6 +427,7 @@ const WQ = (function () {
 
   const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
   const persist = () => {
+    if (window.tpLeaving) return;      // another person is signing in: see the hosted page
     atRisk = false;
     if (!ops.length && !failed.length) { lsDel(MY_QUEUE); return; }
     const pack = o => ({ id: o.id, fn: o.fn, args: o.args, err: o.err });
@@ -721,6 +770,26 @@ function Shell({ children }) {
       .entity-pill.active { color:#fff; }
       .fbcard { position:fixed; right:16px; bottom:16px; width:360px; max-width:calc(100vw - 32px); z-index:60; background:#fff;
                 border:1px solid ${C.border}; border-radius:4px; box-shadow:0 20px 25px -5px rgba(0,0,0,.15); }
+      .hdr-btns { display:contents; }
+      .hdr { flex-wrap:wrap; }
+      .hdr h1, .hdr .btn { white-space:nowrap; }
+      .hdr-info { flex:1 1 90px; justify-content:flex-end; min-width:0; }
+      .hdr-info > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+      @media (max-width:1440px) { .hdr { gap:7px !important; } .hdr .btn { padding-left:7px !important; padding-right:7px !important; } }
+      @media (max-width:700px) {
+        .root-shell { height:100dvh; }
+        .root-shell input, .root-shell select, .root-shell textarea, .root-shell [contenteditable] { font-size:16px !important; }
+        .hdr { flex-wrap:wrap; gap:6px 10px !important; padding:8px 12px !important; }
+        .hdr-btns { display:flex; gap:6px; width:100%; flex-wrap:wrap; }
+        .hdr-btns .btn { min-height:34px; padding:4px 8px !important; white-space:nowrap; }
+        .bar { flex-wrap:wrap; padding:6px 12px !important; }
+        .bar .grow { flex:1 1 140px !important; min-width:0 !important; width:auto !important; }
+        .hide-s { display:none !important; }
+        .lane { width:86vw !important; }
+        .lane.pool { position:static !important; box-shadow:none !important; }
+        .mrow { flex-wrap:wrap; }
+        .mrow > div { flex:1 1 120px !important; width:auto !important; }
+      }
       @media (max-width:600px) { .fbcard { left:0; right:0; bottom:0; width:auto; max-width:none; border-radius:8px 8px 0 0; } }
     `),
     children
@@ -774,6 +843,7 @@ function Tooltips() {
 
 /* --------------------------------------------------------------- timer bar */
 
+let timerNoteDraft = "";       // what is typed in the timer bar, so every Stop button saves it
 function TimerBar({ projects, running, onStart, onStartAdhoc, onStop, onCancel, busy }) {
   const [pick, setPick] = useState("");
   const [mode, setMode] = useState("pick");   // "pick" or "quick"
@@ -787,8 +857,10 @@ function TimerBar({ projects, running, onStart, onStartAdhoc, onStop, onCancel, 
   // clicked. Reset the draft only when a *different* timer starts running,
   // not on every 60s poll of the same one, or typing would keep getting
   // stomped by the server's copy mid-sentence.
-  const runningKey = running ? running.projId + '|' + running.start : null;
+  // (by name: id and start time change a little when the sheet confirms the start)
+  const runningKey = running ? running.project : null;
   useEffect(() => { setNoteDraft((running && running.note) || ""); }, [runningKey]);
+  useEffect(() => { timerNoteDraft = running ? noteDraft : ""; }, [noteDraft, running]);
 
   // Auto-grow the note textarea to fit its content (min ~2 rows) so a longer
   // note doesn't scroll inside a tiny box — recalculated whenever the text
@@ -826,11 +898,12 @@ function TimerBar({ projects, running, onStart, onStartAdhoc, onStop, onCancel, 
   if (running) {
     const elapsed = now - running.start;
     return h("div", {
+      className: "bar",
       style: { padding: "8px 16px", borderBottom: `1px solid ${C.borderLight}`,
                display: "flex", flexDirection: "column", gap: 6, flex: "none",
                background: "#EAF3E0" }
     },
-      h("div", { style: { display: "flex", alignItems: "center", gap: 10 } },
+      h("div", { className: "mwrap", style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } },
         h("span", {
           style: { width: 8, height: 8, borderRadius: 9999, background: C.green, flex: "none" }
         }),
@@ -872,10 +945,11 @@ function TimerBar({ projects, running, onStart, onStartAdhoc, onStop, onCancel, 
   }
 
   return h("div", {
+    className: "bar",
     style: { padding: "8px 16px", borderBottom: `1px solid ${C.borderLight}`,
              display: "flex", alignItems: "center", gap: 8, flex: "none" }
   },
-    h("span", { style: { fontSize: 13, color: C.muted } }, "Track time on"),
+    h("span", { className: "hide-s", style: { fontSize: 13, color: C.muted } }, "Track time on"),
     h("div", { style: { display: "flex", border: `1px solid ${C.border}`, borderRadius: 4, overflow: "hidden" } },
       ["pick", "quick"].map(m => h("button", {
         key: m, onClick: () => setMode(m),
@@ -886,7 +960,7 @@ function TimerBar({ projects, running, onStart, onStartAdhoc, onStop, onCancel, 
       }, m === "pick" ? "Project / ticket" : "Quick"))
     ),
     mode === "pick" ? h("select", {
-      value: pick, onChange: e => setPick(e.target.value),
+      className: "grow", value: pick, onChange: e => setPick(e.target.value),
       title: "Choose what to time",
       style: { ...inputStyle, minWidth: 260, maxWidth: 420 }
     },
@@ -898,7 +972,7 @@ function TimerBar({ projects, running, onStart, onStartAdhoc, onStop, onCancel, 
         ticketOptions.map(p => h("option", { key: p.id, value: p.id },
           p.project + (p.minutes ? `  (${fmtMinutes(p.minutes)} logged)` : "")))) : null
     ) : h("input", {
-      value: label, onChange: e => setLabel(e.target.value),
+      className: "grow", value: label, onChange: e => setLabel(e.target.value),
       onKeyDown: e => { if (e.key === "Enter" && norm(label)) onStartAdhoc(label); },
       placeholder: "what are you working on?",
       style: { ...inputStyle, minWidth: 260, maxWidth: 420 }
@@ -922,7 +996,7 @@ function TimerBar({ projects, running, onStart, onStartAdhoc, onStop, onCancel, 
         }, h(Play, { style: { width: 12, height: 12 } }), busy ? "Starting…" : "Start"),
 
     h("a", {
-      href: LOG_URL, target: "_blank", rel: "noopener", className: "btn",
+      href: LOG_URL, target: "_blank", rel: "noopener", className: "btn hide-s",
       title: "Open the Work Log tab in Google Sheets — every session is a row there",
       style: { marginLeft: "auto", padding: "5px 10px", fontSize: 12, color: "#555",
                display: "flex", alignItems: "center", gap: 6 }
@@ -1431,7 +1505,7 @@ function TicketModal({ p, isRunning, runningStart, rate, owners, projects, onEdi
       h("div", { style: { padding: 16, overflow: "auto", flex: 1 } },
         h(WhatsNewBox, { items: unread && unread.__new }),
         /* priority picker */
-        h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 14 } },
+        h("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 14, flexWrap: "wrap" } },
           h("span", { style: { fontSize: 11, textTransform: "uppercase", letterSpacing: ".04em", color: C.muted } }, "Priority"),
           ["E", "1", "2", "3", "P", ""].map(v => h("button", {
             key: v || "none",
@@ -1476,7 +1550,10 @@ function TicketModal({ p, isRunning, runningStart, rate, owners, projects, onEdi
                      padding: "5px 8px", fontSize: 13, outline: "none", background: "#fff" }
           },
             h("option", { value: "" }, "— not linked —"),
-            projects.map(pr => h("option", { key: pr.id, value: pr.id }, pr.project))
+            projects.map(pr => h("option", { key: pr.id, value: pr.id }, pr.project)),
+            // Linked to a project that is done or parked: still show it.
+            [p.linkedProjectId].filter(x => x && !projects.some(pr => pr.id === x)).map(x =>
+              h("option", { key: x, value: x }, (p.linkedProjectName || "linked project") + " (not active)"))
           ),
           projectDirty ? h("button", {
             onClick: () => onSetProject(projectDraft), disabled: busy,
@@ -3213,8 +3290,8 @@ function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate
   const moreLinks = p.moreLinks || [];
   const addMoreLink = () => {
     if (!fresh) { setMlErr("Still reading the latest data. Try again in a moment."); return; }
-    const url = mlBuf.url.trim();
-    if (!/^https?:\/\/\S+$/i.test(url)) { setMlErr("The link must start with http:// or https:// and have no spaces."); return; }
+    const url = webUrl(mlBuf.url);
+    if (!url) { setMlErr(NOT_A_LINK); return; }
     if (moreLinks.length >= 10) { setMlErr("At most 10 extra links."); return; }
     setMlErr("");
     onSaveMoreLinks(moreLinks.concat([{ url, label: mlBuf.text.trim() }]));
@@ -3225,7 +3302,7 @@ function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate
   const saveLink = () => {
     if (linkBusy) return;
     setLinkBusy(true); setLinkErr("");
-    Promise.resolve(onSaveLink(linkBuf.url.trim(), linkBuf.text.trim()))
+    Promise.resolve().then(() => onSaveLink(linkBuf.url.trim(), linkBuf.text.trim()))
       .then(() => setEditingLink(false))
       .catch(e => setLinkErr(String((e && e.message) || e)))
       .finally(() => setLinkBusy(false));
@@ -3272,13 +3349,13 @@ function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate
         h(WhatsNewBox, { items: unread && unread.__new }),
         h(MilestoneSection, { steps: steps || [], canEdit: !!canEditMs, reqStat, onAdd: onAddMs, onUpdate: onUpdateMs, onRemove: onRemoveMs }),
         field("Project", h("input", { value: draft.project, onChange: e => set("project", e.target.value), style: inputStyle })),
-        h("div", { style: { display: "flex", gap: 12 } },
+        h("div", { className: "mrow", style: { display: "flex", gap: 12 } },
           h("div", { style: { width: 130 } }, field("CT / CTG", h("select", {
             value: draft.entity, onChange: e => set("entity", e.target.value), style: inputStyle
           }, ["", ...entities].map(v => h("option", { key: v, value: v }, v || "— none —"))))),
           h("div", { style: { flex: 1 } }, field("Status", h("select", {
             value: draft.status, onChange: e => set("status", e.target.value), style: inputStyle
-          }, lanes.map(l => h("option", { key: l, value: l }, (LANE_META[l] && LANE_META[l].name) || l || "— none —"))))),
+          }, lanes.filter(l => l !== TS_LANE || draft.status === TS_LANE).map(l => h("option", { key: l, value: l }, (LANE_META[l] && LANE_META[l].name) || l || "— none —"))))),
           h("div", { style: { width: 150 } }, field("Priority", h("select", {
             value: draft.priority, onChange: e => setPriority(e.target.value), style: inputStyle
           }, PRIORITIES.map(v => h("option", { key: v, value: v }, priorityLabel(v, "— none —"))))))
@@ -3426,7 +3503,11 @@ function AddTicketModal({ owners, projects, onClose, onAdd, busy }) {
   const tryClose = () => {
     if (okToDiscard(imgs.length > 0 || Object.keys(d).some(k => norm(d[k])))) onClose();
   };
-  const submit = () => onAdd({ ...d, images: imgs.map(a => ({ name: a.name, mimeType: a.mimeType, data: a.base64 })) });
+  const [linkErr, setLinkErr] = useState("");
+  const submit = () => {
+    if (norm(d.link) && !webUrl(d.link)) { setLinkErr(NOT_A_LINK); return; }
+    onAdd({ ...d, link: webUrl(d.link), images: imgs.map(a => ({ name: a.name, mimeType: a.mimeType, data: a.base64 })) });
+  };
   const inputStyle = { width: "100%", border: `1px solid ${C.border}`, borderRadius: 4, padding: "6px 8px", fontSize: 14, outline: "none" };
   const label = t => h("div", { style: { fontSize: 11, textTransform: "uppercase", letterSpacing: ".04em", color: C.muted, marginBottom: 3 } }, t);
 
@@ -3471,8 +3552,9 @@ function AddTicketModal({ owners, projects, onClose, onAdd, busy }) {
                           placeholder: "what they asked for (optional)",
                           style: { ...inputStyle, minHeight: 64, resize: "vertical" } })),
         h("div", { style: { marginBottom: 12 } }, label("Link"),
-          h("input", { value: d.link, onChange: e => set("link", e.target.value),
-                       placeholder: "sheet or doc URL (optional)", style: inputStyle })),
+          h("input", { value: d.link, onChange: e => { set("link", e.target.value); setLinkErr(""); },
+                       placeholder: "sheet or doc URL (optional)", style: inputStyle }),
+          linkErr ? h("div", { role: "alert", style: { fontSize: 12, color: "#B00020", marginTop: 4 } }, linkErr) : null),
         h("div", { style: { marginBottom: 12 } }, label("Your notes"),
           h("input", { value: d.notes, onChange: e => set("notes", e.target.value),
                        placeholder: "optional", style: inputStyle })),
@@ -3538,7 +3620,7 @@ function AddModal({ owners, lanes, entities, onClose, onAdd, busy, knownPeople, 
       h("div", { style: { padding: 16 } },
         h("div", { style: { marginBottom: 12 } }, label("Project"),
           h("input", { autoFocus: true, value: d.project, onChange: e => set("project", e.target.value), style: inputStyle })),
-        h("div", { style: { display: "flex", gap: 12, marginBottom: 12 } },
+        h("div", { className: "mrow", style: { display: "flex", gap: 12, marginBottom: 12 } },
           h("div", { style: { width: 110 } }, label("CT / CTG"),
             h("select", { value: d.entity, onChange: e => set("entity", e.target.value), style: inputStyle },
               ["", ...(entities || [])].map(v => h("option", { key: v, value: v }, v || "—")))),
@@ -3939,7 +4021,7 @@ function HelpModal({ onClose, onFeedback }) {
     ["Asking for something (a request)", [
       "Click the + button at the right of a card for a quick request, or open the project and write in its Requests box. You can paste pictures and type @ to mention someone.",
       "Your request stays in the Requests list in the left column until it is marked done, so you can always see what is still outstanding.",
-      "You can also ask in the Tech Support column: click Add request at the bottom of that column, describe what you need, and pick the project it belongs to if there is one. This is often the quickest way, and tech support sees it right away.",
+      "You can also ask in the Tech Support column: click Add request at the top of that column, describe what you need, and pick the project it belongs to if there is one. This is often the quickest way, and tech support sees it right away.",
       "People can reply under a request. Replies and the done mark come back to you in the bell."
     ]],
     ["Milestones", [
@@ -3954,8 +4036,8 @@ function HelpModal({ onClose, onFeedback }) {
       "The tech support accounts see every open request in one list called Requests."
     ]],
     ["Tech Support tickets", [
-      "Instead of emailing tech support, you can add the ticket yourself: click Add request at the bottom of the Tech Support column. Emails sent to the tech support address show up in that column as tickets too.",
-      "Mark done on a ticket asks whom to tell: tick Bell and/or Email per person and add an optional message. Nothing is sent unless you tick it.",
+      "Instead of emailing tech support, you can add the ticket yourself: click Add request at the top of the Tech Support column. Emails sent to the tech support address show up in that column as tickets too.",
+      "Mark done on a ticket asks whom to tell: the person who asked is already ticked for Bell and Email; untick to skip, tick others, and add an optional message.",
       "A ticket that belongs to a project can be added to that project's card as a request."
     ]],
     ["The bell", [
@@ -4066,7 +4148,11 @@ function TicketArchiveModal({ onClose, focusId }) {
         items.length ? "Nothing matches these filters." : "No tickets have been marked done yet.")
     : shown.map(x => {
         const isOpen = open.has(x.id);
-        const replies = x.replies || [];
+        const replies = (x.replies || []).filter(r => r.kind !== "note");
+        const shots = (x.replies || []).filter(r => r.kind === "note" && (r.images || []).length);
+        const pics = r => (r.images || []).length ? h("div", { style: { display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 } },
+          r.images.map((im, k) => /^https:\/\//.test(im && im.url) ? h("a", { key: k, href: /^https:\/\//.test(im.viewUrl) ? im.viewUrl : im.url, target: "_blank", rel: "noopener", title: "Open the picture" },
+            h("img", { src: im.url, alt: im.name || "Screenshot", style: { height: 96, maxWidth: 180, objectFit: "cover", borderRadius: 4, border: `1px solid ${C.border}`, display: "block" } })) : null)) : null;
         const told = x.told || [];
         const resp = told.filter(t => t.text).slice(-1)[0] || null;
         const doneNote = resp ? "" : (x.notes || "");
@@ -4085,9 +4171,10 @@ function TicketArchiveModal({ onClose, focusId }) {
           ),
           isOpen ? h("div", { style: { marginTop: 2 } },
             box("Asked" + (x.received ? " · " + fmtDay(x.received) : ""), x.message ? para(x.message) : null),
+            box("Screenshots", shots.length ? shots.map((r, i) => h("div", { key: i }, r.note ? para(r.note) : null, pics(r))) : null),
             box("What was done", resp ? person(resp.by, resp.at ? fmtDay(resp.at) : "", resp.text, 0) : (doneNote ? para(doneNote) : null), true),
             (resp && x.notes && x.notes !== resp.text) ? box("Notes on the ticket", para(x.notes)) : null,
-            box("Replies (" + replies.length + ")", replies.length ? replies.map((r, i) => person(r.user, r.at ? fmtDay(r.at) : "", r.note, i)) : null),
+            box("Replies (" + replies.length + ")", replies.length ? replies.map((r, i) => h("div", { key: i }, person(r.user, r.at ? fmtDay(r.at) : "", r.note, 0), pics(r))) : null),
             (!doneNote && !resp && !replies.length) ? h("div", { style: { marginTop: 8, fontSize: 12, color: C.muted, fontStyle: "italic" } },
               "Nothing was written down about what was done.") : null
           ) : null
@@ -4539,6 +4626,7 @@ function ProjectBoard() {
   const [status, setStatus]   = useState(cachedBoard ? "ok" : "loading");
   const [errMsg, setErrMsg]   = useState("");
   const [board, setBoard]     = useState({ projects: [], lanes: [""], owners: [], readAt: "", user: "", archived: [], running: null, linkWarning: "", openRequests: [], myNotifications: [], knownPeople: [], ...(cachedBoard || {}) });
+  const [warning, setWarning] = useState("");       // saved, but something around it did not work
   const [fresh, setFresh]     = useState(false);    // true once the sheet itself has been read
   const wq = useWQ();
   const [q, setQ]             = useState("");
@@ -4639,11 +4727,17 @@ function ProjectBoard() {
 
   // Poll for edits made directly in the sheet. Paused while a modal is open
   // or a write is in flight, so nothing gets yanked out from under you.
+  // Not while the tab is in the background; it catches up when you come back.
+  const lastRead = useRef(Date.now());
+  useEffect(() => { lastRead.current = Date.now(); }, [board.readAt]);
   useEffect(() => {
+    const calm = () => !WQ.count() && !detail && !adding && !dragId && !showArchive && !showRate && !addingTicket && !quickRequestFor;
+    const back = () => { if (!document.hidden && calm() && Date.now() - lastRead.current > REFRESH_MS) { lastRead.current = Date.now(); load(true); } };
+    document.addEventListener("visibilitychange", back);
     const t = setInterval(() => {
-      if (!WQ.count() && !detail && !adding && !dragId && !showArchive && !showRate && !addingTicket && !quickRequestFor) load(true);
+      if (!document.hidden && !WQ.count() && !detail && !adding && !dragId && !showArchive && !showRate && !addingTicket && !quickRequestFor) load(true);
     }, REFRESH_MS);
-    return () => clearInterval(t);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", back); };
   }, [detail, adding, dragId, showArchive, showRate, addingTicket, quickRequestFor, load]);
 
   const lanes = board.lanes && board.lanes.length ? board.lanes : [""];
@@ -4676,26 +4770,41 @@ function ProjectBoard() {
     if (entityFilter && norm(p.entity).toUpperCase() !== entityFilter) return false;
     if (ownerFilter.length && !ownerNames(p.owner).some(n => ownerFilter.some(f => f.toLowerCase() === n.toLowerCase()))) return false;
     if (!q) return true;
-    const hay = `${p.project} ${p.owner} ${p.notes} ${p.linkText}`.toLowerCase();
+    const hay = `${p.project} ${p.owner} ${p.notes} ${p.linkText} ${p.isTicket ? `${p.from} ${p.email} ${p.message}` : ""}`.toLowerCase();
     return hay.indexOf(q.toLowerCase()) >= 0;
   }, [q, ownerFilter, entityFilter]);
 
   const filtering = !!(q || ownerFilter.length || entityFilter);
   const dragTicket = dragId ? !!(board.projects.find(x => x.id === dragId && x.isTicket)) : false;
 
+  function signOut() {
+    const n = WQ.count() + (wq.failed || []).length;
+    if (!window.confirm(n ? `Sign out? ${n} change${n === 1 ? " is" : "s are"} not sent yet. ${n === 1 ? "It is" : "They are"} kept on this computer until you sign in here again.` : "Sign out?")) return;
+    window.tpSignOut();
+  }
+
   /* ---- writes ---- */
 
   // Show the change now, send it in the background (see WQ).
   function qWrite(fn, args, apply) {
     if (apply) setBoard(b => apply(b));
-    WQ.add(fn, args);
+    WQ.add(fn, args, { onDone: res => { if (res && res.warning) setWarning(String(res.warning)); } });
   }
 
+  // `index` counts the cards shown in the lane (the dragged one included, others
+  // may be filtered out), so find the neighbour it was dropped next to.
   function moveCard(id, toLane, index) {
     const target = (byLane[toLane] || []).filter(p => p.id !== id);
     const moving = board.projects.find(p => p.id === id);
     if (!moving || moving.pending) return;
-    const at = (index == null || index > target.length) ? target.length : index;
+    let at = target.length;
+    if (index != null) {
+      const seen = (byLane[toLane] || []).filter(matches);
+      const next = seen.slice(index).find(p => p.id !== id);
+      const prev = seen.slice(0, index).reverse().find(p => p.id !== id);
+      if (next) at = target.findIndex(p => p.id === next.id);
+      else if (prev) at = target.findIndex(p => p.id === prev.id) + 1;
+    }
     const ordered = [...target.slice(0, at), moving, ...target.slice(at)].map(p => p.id);
     qWrite("pb_moveCard", [{ id, status: toLane, orderedIds: ordered }], b => {
       const ps = b.projects.map(p => p.id === id
@@ -4731,17 +4840,21 @@ function ProjectBoard() {
 
   function startTimer(projId) {
     const proj = board.projects.find(x => x.id === projId);
-    const direct = proj && !proj.isTicket && String(projId).indexOf("ts:") !== 0;
-    qWrite("pb_startTimer", [{ projId }], direct
-      ? b => ({ ...b, running: { projId, project: proj.project, start: Date.now(), note: "" } }) : null);
+    // A linked ticket is timed on its project (see pb_startTimer).
+    const linked = proj && proj.isTicket && proj.linkedProjectId ? board.projects.find(x => x.id === proj.linkedProjectId) : null;
+    const on = linked || proj;
+    qWrite("pb_startTimer", [{ projId }], on
+      ? b => ({ ...b, running: { projId: on.id, project: on.project, start: Date.now(), note: "" } }) : null);
   }
 
-  function startAdhoc(labelText) { qWrite("pb_startAdhoc", [{ label: labelText }], null); }
+  function startAdhoc(labelText) {
+    qWrite("pb_startAdhoc", [{ label: labelText }], b => ({ ...b, running: { projId: "adhoc-new", project: norm(labelText), start: Date.now(), note: "" } }));
+  }
 
   // `note` is only ever text. The Stop buttons in the project window pass this
   // function straight to onClick, so it can also receive the click event, which
-  // cannot be sent to the sheet ("Converting circular structure to JSON").
-  function stopTimer(note) { qWrite("pb_stopTimer", [{ note: typeof note === "string" ? note : "" }], b => ({ ...b, running: null })); }
+  // cannot be sent to the sheet; then the note typed in the timer bar is used.
+  function stopTimer(note) { qWrite("pb_stopTimer", [{ note: typeof note === "string" ? note : timerNoteDraft }], b => ({ ...b, running: null })); }
 
   function cancelTimer() {
     if (!window.confirm("Discard this session? No time will be recorded.")) return;
@@ -4932,7 +5045,7 @@ function ProjectBoard() {
     const temp = {
       id: WQ.tmpId(), pending: true, row: 0, project: norm(d.project), entity: d.entity || "",
       status: pl ? PARKING_LOT_LANE : (d.status || "Open"), priority: d.priority || "",
-      linkText: d.link ? "link" : "", linkUrl: d.link || "", owner: d.owner || "", notes: d.notes || "",
+      linkText: webUrl(d.link) ? "link" : norm(d.link), linkUrl: webUrl(d.link), owner: d.owner || "", notes: d.notes || "",
       andrej: "", sort: 1e9, talk: false, collaborators: d.collaborators || "", minutes: 0, lastRequest: null
     };
     qWrite("pb_addProject", [d], b => ({ ...b, projects: [...b.projects, temp] }));
@@ -4949,20 +5062,21 @@ function ProjectBoard() {
   if (status === "error" && !board.projects.length)
     return h(Shell, null, h(LoadFailure, { msg: errMsg, onRetry: () => load(false) }));
 
-  const total = board.projects.length;
+  const nTick = board.projects.filter(p => p.isTicket).length;
+  const total = board.projects.length - nTick;
   const shownTotal = board.projects.filter(matches).length;
   const entityOptions = board.entities && board.entities.length ? board.entities : ENTITIES;
 
   return h(Shell, null,
 
     /* header bar */
-    h("div", { style: { padding: "8px 16px", borderBottom: `1px solid ${C.borderLight}`,
+    h("div", { className: "hdr", style: { padding: "8px 16px", borderBottom: `1px solid ${C.borderLight}`,
                         display: "flex", alignItems: "center", gap: 12, flex: "none" } },
       h("h1", { style: { fontSize: 18, fontWeight: 500, color: "#3a3a3a" } }, "Tech Projects"),
 
-      h("div", { style: { marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: C.muted } },
+      h("div", { className: "hdr-info", style: { marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: C.muted } },
         h("span", null,
-          total, " project", total === 1 ? "" : "s",
+          total, " project", total === 1 ? "" : "s", ` · ${nTick} ticket${nTick === 1 ? "" : "s"}`,
           filtering ? ` · ${shownTotal} shown` : "",
           board.readAt ? ` · read ${new Date(board.readAt).toLocaleTimeString()}` : "",
           wq.pending ? " · saving…" : ""
@@ -4970,6 +5084,7 @@ function ProjectBoard() {
         errMsg && !wq.error && status === "ok" ? h("span", { style: { color: C.red } }, " · ", errMsg) : null
       ),
 
+      h("div", { className: "hdr-btns" },
       h(NotificationBell, {
         items: board.myNotifications || [],
         earlier: board.earlierNotifications || [],
@@ -5050,7 +5165,13 @@ function ProjectBoard() {
         className: "btn", onClick: () => setShowHelp(true),
         title: "How to use this board",
         style: { padding: "4px 8px", display: "flex", alignItems: "center", color: "#fff", background: C.green, borderColor: C.green }
-      }, h(HelpCircle, { style: { width: 16, height: 16 } }))
+      }, h(HelpCircle, { style: { width: 16, height: 16 } })),
+
+      window.tpSignOut ? h("button", {
+        className: "btn", onClick: signOut, "aria-label": "Sign out",
+        title: "Sign out" + (board.user ? " (" + board.user + ")" : ""),
+        style: { padding: "4px 8px", display: "flex", alignItems: "center", color: "#555" }
+      }, h(LogOut, { style: { width: 14, height: 14 } })) : null)
     ),
 
     /* sync status: red = a change failed (board reloaded), amber = offline with unsent changes */
@@ -5063,6 +5184,12 @@ function ProjectBoard() {
       h("button", { onClick: () => WQ.clearError(), title: "Hide this message", style: { flex: "none", color: C.red } },
         h(X, { style: { width: 14, height: 14 } }))
     ) : null,
+    warning ? h("div", { role: "alert",
+      style: { padding: "8px 16px", borderBottom: "1px solid #EBD9A8", background: "#FFF9E6",
+               color: "#6b5a1e", fontSize: 12, display: "flex", alignItems: "center", gap: 8, flex: "none" } },
+      h("span", { style: { flex: 1 } }, warning),
+      h("button", { onClick: () => setWarning(""), title: "Hide this message", "aria-label": "Hide this message", style: { flex: "none", color: "#6b5a1e" } },
+        h(X, { style: { width: 14, height: 14 } }))) : null,
     wq.pending && wq.offline ? h("div", {
       style: { padding: "8px 16px", borderBottom: "1px solid #EBD9A8", background: "#FFF9E6",
                color: "#6b5a1e", fontSize: 12, flex: "none" }
@@ -5094,15 +5221,15 @@ function ProjectBoard() {
     }),
 
     /* filter bar */
-    h("div", { style: { padding: "8px 16px", borderBottom: `1px solid ${C.borderLight}`,
+    h("div", { className: "bar", style: { padding: "8px 16px", borderBottom: `1px solid ${C.borderLight}`,
                         display: "flex", alignItems: "center", gap: 8, flex: "none" } },
-      h("div", { style: { display: "flex", alignItems: "center", gap: 6, border: `1px solid ${C.border}`,
+      h("div", { className: "grow", style: { display: "flex", alignItems: "center", gap: 6, border: `1px solid ${C.border}`,
                           borderRadius: 4, padding: "0 8px", background: "#fff", width: 280 } },
         h(Search, { style: { width: 14, height: 14, color: C.muted } }),
         h("input", {
           value: q, onChange: e => setQ(e.target.value),
           placeholder: "project, owner, notes…",
-          style: { flex: 1, padding: "5px 0", fontSize: 13, outline: "none", border: 0 }
+          style: { flex: 1, minWidth: 0, padding: "5px 0", fontSize: 13, outline: "none", border: 0 }
         }),
         q ? h("button", { onClick: () => setQ(""), title: "Clear the search box" }, h(X, { style: { width: 12, height: 12 } })) : null
       ),
@@ -5136,7 +5263,7 @@ function ProjectBoard() {
         title: "Clear the search, entity, and owner filters",
         style: { padding: "5px 10px", fontSize: 12, color: "#555" }
       }, "Clear filters") : null,
-      h("span", { style: { marginLeft: "auto", fontSize: 11, color: C.muted } },
+      h("span", { className: "hide-s", style: { marginLeft: "auto", fontSize: 11, color: C.muted } },
         "Drag a card to another column to change its status in the sheet")
     ),
 
@@ -5151,7 +5278,7 @@ function ProjectBoard() {
         const active = drop && drop.lane === laneId;
 
         return h("div", {
-          key: laneId || "__none",
+          key: laneId || "__none", className: "lane" + (isPool ? " pool" : ""),
           style: {
             flex: "none", width: 300, display: "flex", flexDirection: "column",
             height: "100%", minHeight: 0, borderRight: `1px solid ${C.border}`,
@@ -5339,7 +5466,7 @@ function ProjectBoard() {
         onStartTimer: () => startTimer(live.id),
         onStopTimer: stopTimer,
         onSaveLink: (url, label) => {
-          if (url && !/^https?:\/\/\S+$/i.test(url)) throw new Error("The link must start with http:// or https:// and have no spaces.");
+          if (url) { url = webUrl(url); if (!url) throw new Error(NOT_A_LINK); }
           qWrite("pb_setLink", [{ id: live.id, url, label }], mapProj(live.id, x => ({ ...x, linkUrl: url || "", linkText: url ? (label || "link") : "" })));
         },
         onSaveMoreLinks: links => qWrite("pb_setMoreLinks", [{ id: live.id, links }], mapProj(live.id, x => ({ ...x, moreLinks: links }))),
