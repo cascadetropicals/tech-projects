@@ -4149,7 +4149,7 @@ function pb_addProject(req) {
 var FEEDBACK_CONFIG = {
   tab: 'FEEDBACK',
   app: 'Tech Projects',
-  version: '99',             // update when the board version changes
+  version: '100',            // update when the board version changes
   language: 'en',
   mailTo: 'cttechsupportdev@gmail.com',
   maxChars: 500,             // longest free text kept

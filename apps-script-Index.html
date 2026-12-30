@@ -119,6 +119,8 @@ const C = {
   muted:      "#56606B",
   page:       "#E4E8E1",      // behind the columns
   lane:       "#F3F5F1",      // a column
+  laneTop:    "#A3AAA0",      // strip at the top of every column
+  laneCount:  "#DDE2D9",      // number next to the column name
   chip:       "#EEEEEE",
   band:       "#F5F5F5",
   red:        "#C62828",
@@ -133,12 +135,12 @@ const FONT = '-apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-s
 // automatically (see PARKING_LOT_PRIORITY / PARKING_LOT_LANE below).
 const LANE_META = {
   ""           : { name: "No status",  tint: "#FFFFFF", pool: true },
-  "Open"       : { name: "Open",       tint: C.lane, edge: "#5B6B7C" },
-  "Working on" : { name: "Working on", tint: C.lane, edge: "#2A78B8" },
-  "Review"     : { name: "Review",     tint: C.lane, edge: "#4A7F1F" },
-  "Wait"       : { name: "Parking Lot", tint: C.lane, edge: "#8A6A0A" },
-  "Tech Support": { name: "Tech Support", tint: "#F4EFF8", edge: "#8E55B5" },
-  "Done"       : { name: "Done",       tint: C.lane, edge: "#2E6B33" }
+  "Open"       : { name: "Open",       tint: C.lane },
+  "Working on" : { name: "Working on", tint: C.lane },
+  "Review"     : { name: "Review",     tint: C.lane },
+  "Wait"       : { name: "Parking Lot", tint: C.lane },
+  "Tech Support": { name: "Tech Support", tint: C.lane },
+  "Done"       : { name: "Done",       tint: C.lane }
 };
 
 // Tickets carry this status. The board treats them as a fixed lane.
@@ -5172,7 +5174,7 @@ function ProjectBoard() {
             flex: "none", width: isPool ? 300 : 290, display: "flex", flexDirection: "column",
             minHeight: 0, background: meta.tint, overflow: "hidden",
             ...(isPool ? { height: "100%", position: "sticky", left: 0, zIndex: 20, borderRight: `1px solid ${C.border}`, boxShadow: "3px 0 8px rgba(31,41,55,.12)" }
-                       : { height: "calc(100% - 20px)", margin: "10px 0", border: `1px solid ${C.border}`, borderTop: `4px solid ${meta.edge || C.muted}`, borderRadius: 8 })
+                       : { height: "calc(100% - 20px)", margin: "10px 0", border: `1px solid ${C.border}`, borderTop: `4px solid ${C.laneTop}`, borderRadius: 8 })
           }
         },
           /* lane header — skipped for the pool lane, whose card area opens
@@ -5188,7 +5190,7 @@ function ProjectBoard() {
                   ? `${all.length} total in this column; ${shown.length} match the current search/entity/owner filter`
                   : `${all.length} ${laneId === TS_LANE ? "ticket" : "project"}${all.length === 1 ? "" : "s"} in this column`,
                 style: { marginLeft: "auto", fontSize: 12, fontWeight: 700, lineHeight: "20px", padding: "0 9px", borderRadius: 9999,
-                         background: meta.edge || C.muted, color: "#fff" }
+                         background: C.laneCount, color: C.text }
               }, filtering && shown.length !== all.length ? `${shown.length} of ${all.length}` : all.length)
             ),
             laneId === TS_LANE ? h("button", {
