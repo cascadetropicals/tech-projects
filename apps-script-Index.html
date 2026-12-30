@@ -1237,7 +1237,7 @@ function TimeWorked({ p, isRunning, runningStart, rate, onEditRate, onStartTimer
           onClick: onEditRate, title: "Change the hourly rate",
           style: { marginLeft: 6, color: C.muted, textDecoration: "underline", fontSize: 11 }
         }, "edit rate")
-      ) : (combined > 0 ? h("button", {
+      ) : (combined > 0 && onEditRate ? h("button", {
         onClick: onEditRate,
         title: "Set an hourly rate to see what this time is worth",
         style: { fontSize: 11, color: C.muted, textDecoration: "underline", marginTop: 2 }
@@ -3114,7 +3114,7 @@ function CollaboratorPicker({ known, value, onChange, onAddPerson, onRemovePerso
   );
 }
 
-function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate, onEditRate, onStartTimer, onStopTimer, onClose, onSave, busy, currentUser, knownPeople, onAddPerson, onRemovePerson, unread, onSaveLink, onSaveMoreLinks, fresh, steps, canEditMs, reqStat, onAddMs, onUpdateMs, onRemoveMs }) {
+function DetailModal({ p, fb, onOpenFeedback, owners, lanes, entities, isRunning, runningStart, rate, onEditRate, onStartTimer, onStopTimer, onClose, onSave, busy, currentUser, knownPeople, onAddPerson, onRemovePerson, unread, onSaveLink, onSaveMoreLinks, fresh, steps, canEditMs, reqStat, onAddMs, onUpdateMs, onRemoveMs }) {
   const [draft, setDraft] = useState({
     project: p.project, entity: p.entity || "", status: p.status, priority: p.priority,
     owner: p.owner, notes: p.notes, linkText: p.linkText || "", linkUrl: resolveUrl(p), collaborators: p.collaborators || ""
@@ -3219,6 +3219,13 @@ function DetailModal({ p, owners, lanes, entities, isRunning, runningStart, rate
     },
       h("div", { style: { padding: "12px 16px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between" } },
         h("h2", { style: { fontSize: 18, fontWeight: 500 } }, "Edit project"),
+        // One click to the feedback of the app that belongs to this project (tab "Feedback Apps").
+        fb ? h("button", {
+          type: "button", className: "btn", onClick: () => onOpenFeedback(fb.app),
+          title: fb.n ? `See what people wrote about ${fb.app}` : `No feedback for ${fb.app} yet`,
+          style: { marginLeft: "auto", marginRight: 12, padding: "4px 10px", fontSize: 13, color: C.greenText, display: "flex", alignItems: "center", gap: 6 }
+        }, h(MessageCircle, { style: { width: 14, height: 14 } }), "Feedback",
+           h("span", { style: { color: C.muted } }, fbNum(fb.n) + (fb.avgQ1 ? " \u00b7 \u2605 " + fb.avgQ1.toFixed(1) : ""))) : null,
         h("button", { onClick: tryClose, title: "Close without saving" }, h(X, { style: { width: 20, height: 20 } }))
       ),
       h(TimeWorked, { p, isRunning, runningStart, rate, onEditRate, onStartTimer, onStopTimer, busy }),
@@ -4977,7 +4984,7 @@ function ProjectBoard() {
         style: { padding: "4px 8px" }
       }, h(RefreshCw, { className: status === "loading" ? "spin" : "", style: { width: 14, height: 14 } })),
 
-      h("button", {
+      board.canRate ? h("button", {
         className: "btn", onClick: () => setShowRate(true),
         title: board.rate
           ? `Every hour logged is valued at ${fmtMoney(board.rate)}. Click to change it.`
@@ -4985,7 +4992,7 @@ function ProjectBoard() {
         style: { padding: "4px 10px", fontSize: 12, display: "flex", alignItems: "center", gap: 6, color: "#555" }
       }, h(DollarSign, { style: { width: 14, height: 14 } }),
         board.rate ? `${fmtMoney(board.rate)}/h` : "Set rate"
-      ),
+      ) : null,
 
       h("button", {
         className: "btn", onClick: () => setShowArchive(true),
@@ -5318,7 +5325,7 @@ function ProjectBoard() {
           // Done or archived one has nothing left for the ticket's time
           // redirect to land on. See TICKET_LINKABLE_STATUSES.
           projects: board.projects.filter(x => !x.isTicket && TICKET_LINKABLE_STATUSES.includes(x.status)),
-          onEditRate: () => setShowRate(true),
+          onEditRate: board.canRate ? () => setShowRate(true) : null,
           onSetPriority: (v) => setTicketPriority(live, v),
           onSetOwner: (v) => setTicketOwner(live, v),
           onSetProject: (v) => setTicketProject(live, v),
@@ -5332,11 +5339,13 @@ function ProjectBoard() {
         });
       }
       return h(DetailModal, {
+        fb: fbSum ? (fbSum.apps || []).find(a => a.project === live.project) : null,
+        onOpenFeedback: app => { loadFbSum(); setShowFeedback(app); },
         p: live, owners: board.owners, lanes, entities: board.entities || [],
         isRunning: !!(board.running && board.running.projId === live.id),
         runningStart: board.running ? board.running.start : null,
         rate: board.rate || 0,
-        onEditRate: () => setShowRate(true),
+        onEditRate: board.canRate ? () => setShowRate(true) : null,
         onStartTimer: () => startTimer(live.id),
         onStopTimer: stopTimer,
         onSaveLink: (url, label) => {

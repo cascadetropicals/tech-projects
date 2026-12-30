@@ -111,6 +111,8 @@ var IMAGES_FOLDER_NAME = 'Tech Projects - Activity Images';
 // tab can't scramble it.
 var RATE_KEY     = 'pb_hourly_rate';
 var DEFAULT_RATE = 0;
+// Only these accounts see and change the hourly rate (and the money on the board).
+var RATE_ADMINS  = ['goldplants4u@gmail.com'];
 // Visible columns, 1-indexed, matching the Projects tab layout.
 var CX = {
   project  : 1,  // A
@@ -831,7 +833,7 @@ function boardRead_() {
     if (lastRow <= HEADER_ROW) {
       return { projects: [], lanes: LANES, owners: [], readAt: new Date().toISOString(),
                user: userEmail_(), running: null, archived: [], entities: ENTITIES,
-               rate: getRate_(), linkWarning: '', openRequests: readOpenRequests_(userEmail_()),
+               rate: getRate_(), canRate: mayRate_(), linkWarning: '', openRequests: readOpenRequests_(userEmail_()),
                myNotifications: readMyNotifications_(), earlierNotifications: [], knownPeople: readKnownPeople_() };
     }
     stampIds_(sh, lastRow);
@@ -956,6 +958,7 @@ function boardRead_() {
       archived : archived,
       entities : ENTITIES,
       rate     : getRate_(),
+      canRate  : mayRate_(),
       linkWarning : linkWarning,
       openRequests : openReqs,
       myNotifications : myNotifs,
@@ -3142,7 +3145,9 @@ function pb_toggleTalk(req) {
 }
 /* ------------------------------------------------------------- hourly rate */
 /** The board-wide hourly rate. 0 means "not set", and hides money entirely. */
+function mayRate_() { return RATE_ADMINS.indexOf(userEmail_().toLowerCase()) >= 0; }
 function getRate_() {
+  if (!mayRate_()) return 0;                                     // 0 = no money shown
   try {
     var v = PropertiesService.getScriptProperties().getProperty(RATE_KEY);
     var n = parseFloat(v);
@@ -3156,6 +3161,7 @@ function getRate_() {
  * @param {{rate:number|string}} req
  */
 function pb_setRate(req) {
+  if (!mayRate_()) throw new Error('Only the owner of the board can change the hourly rate.');
   return lock_(function () {
     var raw = req && req.rate;
     var n = parseFloat(String(raw === null || raw === undefined ? '' : raw).replace(/[^0-9.\-]/g, ''));
@@ -4131,7 +4137,7 @@ function pb_addProject(req) {
 var FEEDBACK_CONFIG = {
   tab: 'FEEDBACK',
   app: 'Tech Projects',
-  version: '97',             // update when the board version changes
+  version: '98',             // update when the board version changes
   language: 'en',
   mailTo: 'cttechsupportdev@gmail.com',
   maxChars: 500,             // longest free text kept
