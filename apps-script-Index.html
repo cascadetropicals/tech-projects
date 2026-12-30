@@ -986,14 +986,14 @@ function TicketCard({ p, notif, isRunning, rate, dragging, onQuickRequest, onAdd
         (p.minutes || isRunning) ? h("span", {
           title: isRunning ? "Timer running on this ticket now"
                : `${fmtMinutes(p.minutes)} logged against this ticket`
-                 + (rate > 0 ? ` — ${fmtMoney(moneyFor(p.minutes, rate))}` : ""),
+                 + (rate > 0 ? ` — ${fmtMoney(moneyFor(p.minutes, rate))}` : p.spent ? ` — ${fmtMoneyRound(p.spent)}` : ""),
           style: { flex: "none", display: "inline-flex", alignItems: "center", gap: 3,
                    fontSize: 11, fontWeight: 500, padding: "1px 7px", borderRadius: 9999,
                    background: isRunning ? C.green : "#EFEFEF", color: isRunning ? "#fff" : "#5F5F5F" }
         },
           h(Clock, { style: { width: 11, height: 11 } }),
           isRunning ? "running"
-            : fmtMinutes(p.minutes) + (rate > 0 ? ` · ${fmtMoneyRound(moneyFor(p.minutes, rate))}` : "")
+            : fmtMinutes(p.minutes) + (rate > 0 ? ` · ${fmtMoneyRound(moneyFor(p.minutes, rate))}` : p.spent ? ` · ${fmtMoneyRound(p.spent)}` : "")
         ) : null,
         // A ticket has no requests of its own (see pb_addRequest — it only
         // accepts a real project id), so this only shows once the ticket is
@@ -1088,7 +1088,7 @@ function ProjectCard({ p, steps, reqStat, fb, onOpenFeedback, notif, dragging, i
       (p.minutes || isRunning) ? h("span", {
         title: isRunning ? "Timer running on this project now"
              : `${fmtMinutes(p.minutes)} logged against this project`
-               + (rate > 0 ? ` — ${fmtMoney(moneyFor(p.minutes, rate))}` : ""),
+               + (rate > 0 ? ` — ${fmtMoney(moneyFor(p.minutes, rate))}` : p.spent ? ` — ${fmtMoneyRound(p.spent)}` : ""),
         style: { marginLeft: "auto", flex: "none", display: "inline-flex", alignItems: "center", gap: 3,
                  fontSize: 11, fontWeight: 500, padding: "1px 7px", borderRadius: 9999,
                  background: isRunning ? C.green : "#EFEFEF",
@@ -1096,7 +1096,7 @@ function ProjectCard({ p, steps, reqStat, fb, onOpenFeedback, notif, dragging, i
       },
         h(Clock, { style: { width: 11, height: 11 } }),
         isRunning ? "running"
-          : fmtMinutes(p.minutes) + (rate > 0 ? ` · ${fmtMoneyRound(moneyFor(p.minutes, rate))}` : "")
+          : fmtMinutes(p.minutes) + (rate > 0 ? ` · ${fmtMoneyRound(moneyFor(p.minutes, rate))}` : p.spent ? ` · ${fmtMoneyRound(p.spent)}` : "")
       ) : null
     ) : null,
     p.lastRequest ? h("div", {
@@ -1233,11 +1233,12 @@ function TimeWorked({ p, isRunning, runningStart, rate, onEditRate, onStartTimer
       },
         fmtHours(combined), " × ", fmtMoney(rate), "/h = ",
         h("b", { style: { color: C.greenDark } }, fmtMoney(value)),
-        h("button", {
+        onEditRate ? h("button", {
           onClick: onEditRate, title: "Change the hourly rate",
           style: { marginLeft: 6, color: C.muted, textDecoration: "underline", fontSize: 11 }
-        }, "edit rate")
-      ) : (combined > 0 && onEditRate ? h("button", {
+        }, "edit rate") : null
+      ) : p.spent ? h("div", { style: { fontSize: 12, color: C.muted, marginTop: 2 } },
+        h("b", { style: { color: C.greenDark } }, fmtMoneyRound(p.spent)), " spent") : (combined > 0 && onEditRate ? h("button", {
         onClick: onEditRate,
         title: "Set an hourly rate to see what this time is worth",
         style: { fontSize: 11, color: C.muted, textDecoration: "underline", marginTop: 2 }
@@ -1359,8 +1360,9 @@ function TicketModal({ p, isRunning, runningStart, rate, owners, projects, onEdi
           (rate > 0 && combined > 0) ? h("div", { style: { fontSize: 12, color: C.muted, marginTop: 2 } },
             fmtHours(combined), " × ", fmtMoney(rate), "/h = ",
             h("b", { style: { color: C.greenDark } }, fmtMoney(value)),
-            h("button", { onClick: onEditRate, style: { marginLeft: 6, color: C.muted, textDecoration: "underline", fontSize: 11 } }, "edit rate")
-          ) : null
+            onEditRate ? h("button", { onClick: onEditRate, style: { marginLeft: 6, color: C.muted, textDecoration: "underline", fontSize: 11 } }, "edit rate") : null
+          ) : p.spent ? h("div", { style: { fontSize: 12, color: C.muted, marginTop: 2 } },
+            h("b", { style: { color: C.greenDark } }, fmtMoneyRound(p.spent)), " spent") : null
         ),
         h("div", { style: { marginLeft: "auto", flex: "none" } },
           isRunning
@@ -4992,7 +4994,10 @@ function ProjectBoard() {
         style: { padding: "4px 10px", fontSize: 12, display: "flex", alignItems: "center", gap: 6, color: "#555" }
       }, h(DollarSign, { style: { width: 14, height: 14 } }),
         board.rate ? `${fmtMoney(board.rate)}/h` : "Set rate"
-      ) : null,
+      ) : board.rate > 0 ? h("span", {
+        title: `Every hour logged is valued at ${fmtMoney(board.rate)}.`,
+        style: { fontSize: 12, whiteSpace: "nowrap", color: "#fff" }
+      }, `${fmtMoney(board.rate)}/h`) : null,
 
       h("button", {
         className: "btn", onClick: () => setShowArchive(true),

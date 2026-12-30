@@ -111,7 +111,10 @@ var IMAGES_FOLDER_NAME = 'Tech Projects - Activity Images';
 // tab can't scramble it.
 var RATE_KEY     = 'pb_hourly_rate';
 var DEFAULT_RATE = 0;
-// Only these accounts see and change the hourly rate (and the money on the board).
+// Who sees the hourly rate and the calculation. Everyone else only gets the
+// dollar amount spent, worked out here (p.spent, whole dollars), never the rate.
+var RATE_VIEWERS = ['goldplants4u@gmail.com', 'cttechsupportdev@gmail.com', 'andrejsuske@yahoo.com'];
+// Who may change it.
 var RATE_ADMINS  = ['goldplants4u@gmail.com'];
 // Visible columns, 1-indexed, matching the Projects tab layout.
 var CX = {
@@ -895,12 +898,15 @@ function boardRead_() {
     // project — just the newest row per id, same lightweight shape as the
     // time totals above.
     var lastRequest = readLastRequest_();
+    var rateNow = realRate_();                                   // read once, not per card
     projects.forEach(function (p) {
       p.minutes = sum.totals[p.id] || 0;
+      p.spent = Math.round(p.minutes / 60 * rateNow);
       p.lastRequest = lastRequest[p.id] || null;
     });
     archived.forEach(function (p) {
       p.minutes = sum.totals[p.id] || 0;
+      p.spent = Math.round(p.minutes / 60 * rateNow);
       p.lastRequest = lastRequest[p.id] || null;
     });
     // Open Tech Support tickets, shaped like cards and dropped into their lane.
@@ -3146,8 +3152,12 @@ function pb_toggleTalk(req) {
 /* ------------------------------------------------------------- hourly rate */
 /** The board-wide hourly rate. 0 means "not set", and hides money entirely. */
 function mayRate_() { return RATE_ADMINS.indexOf(userEmail_().toLowerCase()) >= 0; }
+/** The rate for this person: 0 when he or she may not see it. */
 function getRate_() {
-  if (!mayRate_()) return 0;                                     // 0 = no money shown
+  return RATE_VIEWERS.indexOf(userEmail_().toLowerCase()) >= 0 ? realRate_() : 0;
+}
+/** The rate itself. Never send this to the page, use getRate_(). */
+function realRate_() {
   try {
     var v = PropertiesService.getScriptProperties().getProperty(RATE_KEY);
     var n = parseFloat(v);
@@ -3206,6 +3216,7 @@ function ensureTsHeader_(sh, col, header) {
  * are returned — resolved tickets leave the board.
  */
 function readTickets_(rateMinutes) {
+  var rateNow = rateMinutes ? realRate_() : 0;
   var sh = tsTab_();
   if (!sh) return [];
   var last = sh.getLastRow();
@@ -3265,7 +3276,8 @@ function readTickets_(rateMinutes) {
       // ts_openUrl_ itself already expects.
       openUrl  : ts_openUrl_(openFormulas[i][0] || row[TSB.open - 1], msgId),
       linkUrl  : ts_openUrl_(linkFormulas[i][0] || row[TSB.link - 1], ''),
-      minutes  : rateMinutes ? (rateMinutes['ts:' + msgId] || 0) : 0
+      minutes  : rateMinutes ? (rateMinutes['ts:' + msgId] || 0) : 0,
+      spent    : rateMinutes ? Math.round((rateMinutes['ts:' + msgId] || 0) / 60 * rateNow) : 0
     });
   }
   // Newest ticket first, matching the tab's own order.
@@ -4137,7 +4149,7 @@ function pb_addProject(req) {
 var FEEDBACK_CONFIG = {
   tab: 'FEEDBACK',
   app: 'Tech Projects',
-  version: '98',             // update when the board version changes
+  version: '99',             // update when the board version changes
   language: 'en',
   mailTo: 'cttechsupportdev@gmail.com',
   maxChars: 500,             // longest free text kept
