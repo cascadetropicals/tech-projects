@@ -4149,11 +4149,14 @@ function pb_addProject(req) {
 var FEEDBACK_CONFIG = {
   tab: 'FEEDBACK',
   app: 'Tech Projects',
-  version: '100',            // update when the board version changes
+  version: '101',            // update when the board version changes
   language: 'en',
   mailTo: 'cttechsupportdev@gmail.com',
   maxChars: 500,             // longest free text kept
-  maxPerRound: 60,           // abuse guard: answers accepted per month
+  maxPerRound: 60,           // abuse guard: popup answers accepted per month (this app only)
+  maxTaps: 300,              // the same for "Give feedback"
+  photoFolder: '1f17hipCzoXABH-nZGObDUgttr0SkQlqu',   // Drive folder "App feedback photos", one for all apps
+  maxPhotos: 3, maxPhotoChars: 1100000,
   minDays: 3,                // days of use before the first popup
   cooldownDays: 30,          // after an answer, no popup for this long
   snoozeDays: 7,             // after "Not now", ask again after this long
@@ -4196,6 +4199,64 @@ function pb_getFeedbackSummary() {
   return out;
 }
 /** Drive file ids from a Photos cell (links, one per line). */
+/**
+ * "Give feedback": the person tapped something, chose Problem / Idea / Confusing
+ * and wrote a line; the page adds a screenshot. One row in the FEEDBACK tab
+ * (scores stay empty) and one mail. The words are never lost because of a picture.
+ */
+function pb_sendFeedback(p) {
+  var c = FEEDBACK_CONFIG;
+  p = p || {};
+  function plain(t, n) {
+    return String(t === null || t === undefined ? '' : t).replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000B-\u001F\u007F]+/g, ' ').trim().slice(0, n);
+  }
+  var kind = plain(p.kind, 20), text = plain(p.text, c.maxChars), where = plain(p.where, 200).replace(/\n/g, ' ');
+  if (['Problem', 'Idea', 'Confusing'].indexOf(kind) < 0) throw new Error('Choose Problem, Idea or Confusing.');
+  if (text.length < 3) throw new Error('Please write a few words.');
+  var by = userEmail_() || 'unknown';
+  var note = '[' + kind + '] ' + text + (where ? '\nWhere: ' + where : '');
+  var cache = CacheService.getScriptCache();
+  var key = 'tap_' + Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, by + note, Utilities.Charset.UTF_8));
+  if (cache.get(key)) return { ok: true };                       // a second tap or a retry
+  var tz = 'America/Los_Angeles', now = new Date();
+  var day = Utilities.formatDate(now, tz, 'yyyy-MM-dd'), round = day.slice(0, 7);
+  var sh = ss_().getSheetByName(c.tab);
+  if (!sh) throw new Error('The FEEDBACK tab is missing.');
+  // Pictures first, outside the lock: saving them is slow.
+  var links = [], lost = 0;
+  (Array.isArray(p.photos) ? p.photos : []).slice(0, c.maxPhotos).forEach(function (b64, i) {
+    try {
+      if (String(b64).length > c.maxPhotoChars) throw new Error('too big');
+      var b = Utilities.base64Decode(String(b64));
+      if ((b[0] & 255) !== 255 || (b[1] & 255) !== 216) throw new Error('not a JPEG');
+      links.push(DriveApp.getFolderById(c.photoFolder).createFile(Utilities.newBlob(b, 'image/jpeg',
+        'TechProjects_' + day + '_' + Utilities.getUuid().slice(0, 8) + '_' + (i + 1) + '.jpg')).getUrl());
+    } catch (e) { console.warn('Feedback picture not saved: ' + (e && e.message || e)); lost++; }
+  });
+  if (lost) note += '\n(' + lost + ' picture' + (lost === 1 ? '' : 's') + ' could not be saved)';
+  var state = lock_(function () {
+    if (cache.get(key)) return 'again';
+    var last = Math.max(sh.getLastRow(), 4), n = 0;
+    if (last > 4) sh.getRange(5, 2, last - 4, 4).getDisplayValues().forEach(function (r) { if (str_(r[0]) === c.app && str_(r[3]) === round) n++; });
+    if (n >= c.maxTaps) return 'full';
+    if (last + 1 > sh.getMaxRows()) sh.insertRowAfter(last);
+    sh.getRange(last + 1, 1, 1, 19).setValues([[day, c.app, "'" + c.version, c.language, "'" + round, '', c.q1.id, '', '', c.q2.id, '', '',
+      cellText_(note), '', 'New', '', '', links.join('\n'), by]]);
+    SpreadsheetApp.flush();
+    cache.put(key, '1', 120);
+    cache.remove('fbsum_v2');                                    // shows on the board at once
+    return 'saved';
+  });
+  if (state === 'full') return { ok: false, full: true };
+  if (state === 'again') return { ok: true };
+  try {
+    GmailApp.sendEmail(c.mailTo, '[' + c.app + '] Feedback: [' + kind + '] ' + text.replace(/\s+/g, ' ').slice(0, 60),
+      'Sent by: ' + by + '\nApp: ' + c.app + ' ' + c.version + '\nDate (Pacific): ' + day + '\n\n' + note +
+      (links.length ? '\n\nPictures:\n' + links.join('\n') : '') +
+      '\n\nFEEDBACK tab: https://docs.google.com/spreadsheets/d/' + SHEET_ID + '/edit#gid=' + sh.getSheetId(), { name: 'Tech Projects' });
+  } catch (e) { console.warn('Feedback mail failed: ' + (e && e.message || e)); }
+  return { ok: true, lost: lost };
+}
 function fbPhotoIds_(cell) {
   var ids = [];
   String(cell || '').split(/[\s,]+/).forEach(function (t) {
@@ -4331,9 +4392,9 @@ function pb_submitFeedback(p) {
     }
     var last = sh.getLastRow();
     if (last >= 5) {
-      var rounds = sh.getRange(5, 5, last - 4, 1).getDisplayValues();
+      var rounds = sh.getRange(5, 2, last - 4, 4).getDisplayValues();   // all apps share this tab: count ours only
       var n = 0;
-      for (var i = 0; i < rounds.length; i++) if (str_(rounds[i][0]) === round) n++;
+      for (var i = 0; i < rounds.length; i++) if (str_(rounds[i][0]) === c.app && str_(rounds[i][3]) === round) n++;
       if (n >= c.maxPerRound) return null;
     }
     var row = Math.max(last, 4) + 1;
@@ -4390,7 +4451,7 @@ var apiFunctions_ = {
   pb_setTicketPriority: 1, pb_setTicketAsker: 1, pb_setTicketOwner: 1, pb_setTicketNotes: 1, pb_setTicketDone: 1,
   pb_setTicketProject: 1, pb_ticketToProject: 1, pb_addTicket: 1, pb_setField: 1, pb_setLink: 1, pb_setMoreLinks: 1,
   pb_setFields: 1, pb_moveCard: 1, pb_reorder: 1, pb_addProject: 1, pb_getFeedbackConfig: 1,
-  pb_getFeedbackSummary: 1, pb_getFeedbackPhoto: 1, pb_submitFeedback: 1
+  pb_getFeedbackSummary: 1, pb_getFeedbackPhoto: 1, pb_submitFeedback: 1, pb_sendFeedback: 1
 };
 
 function jsonOut_(o) {

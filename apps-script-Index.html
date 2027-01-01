@@ -93,6 +93,7 @@ const LinkIcon    = mkIcon('<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a
 const Check       = mkIcon('<polyline points="20 6 9 17 4 12"/>');
 const ImageIcon   = mkIcon('<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>');
 const Bell        = mkIcon('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>');
+const TapIcon     = mkIcon('<path d="M14 4.1 12 6"/><path d="m5.1 8-2.9-.8"/><path d="m6 12-1.9 2"/><path d="M7.2 2.2 8 5.1"/><path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/>');
 const LogOut      = mkIcon('<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>');
 const Users       = mkIcon('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>');
 
@@ -599,6 +600,7 @@ function laneOf(p, lanes) {
  */
 let backdropDown = false;
 const backdrop = close => ({
+  "data-win": "",                       // how "Give feedback" recognises a window
   onMouseDown: e => { backdropDown = e.target === e.currentTarget; },
   onClick: e => {
     e.stopPropagation();
@@ -653,6 +655,7 @@ function Shell({ children }) {
       .hdr-info { flex:1 1 90px; justify-content:flex-end; min-width:0; }
       .hdr-info > span:first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
       @media (max-width:1440px) { .hdr { gap:7px !important; } .hdr .btn { padding-left:7px !important; padding-right:7px !important; } }
+      @media (max-width:1340px) { .hdr { gap:5px !important; } .hdr .btn { padding-left:5px !important; padding-right:5px !important; } .hdr .btn svg { margin-right:-2px; } }
       @media (max-width:700px) {
         .root-shell { height:100dvh; }
         .root-shell input, .root-shell select, .root-shell textarea, .root-shell [contenteditable] { font-size:16px !important; }
@@ -893,6 +896,325 @@ function Chip({ spec, children, title }) {
     }
   }, children);
 }
+
+/* ----------------------------------------- Give feedback: tap the thing
+ * Same way as in our other apps: tap the thing, the board takes the screenshot,
+ * choose Problem / Idea / Confusing, write a line. Saved by pb_sendFeedback
+ * (Code.gs) in the FEEDBACK tab. Plain DOM on purpose: it works on top of any
+ * window and is not redrawn when the board refreshes. */
+const tapFeedback = (function () {
+  const LIB = "https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js";
+  const LIB_HASH = "sha384-ZZ1pncU3bQe8y31yfZdMFdSpttDoPmOZg2wguVK9almUodir1PghgT0eY7Mrty8H";
+  const MAX_PHOTOS = 3, EDGE = 1400, MAX_CHARS = 900000, SHOT_MS = 12000, MARK = "#D9730D";
+  const ASK = { "": "What happened, or what would you like?", Problem: "What went wrong?", Idea: "What would make this better?", Confusing: "What was unclear?" };
+  let stopPicking = null, form = null, entry = null, photos = [], library = null;
+
+  const el = (tag, props, ...kids) => {
+    const e = document.createElement(tag);
+    Object.entries(props || {}).forEach(([k, v]) => {
+      if (k.slice(0, 2) === "on") e.addEventListener(k.slice(2), v);
+      else if (k === "text") e.textContent = v;
+      else if (v !== null && v !== false) e.setAttribute(k, v === true ? "" : v);
+    });
+    e.append(...kids.filter(Boolean));
+    return e;
+  };
+  const cut = (s, n) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+
+  /* ---- what was tapped, in the words on the screen ---- */
+  const words = e => {
+    const out = [], w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+    while (w.nextNode()) {
+      const p = w.currentNode.parentElement;
+      if (p && !p.closest("[data-private], option, style")) out.push(w.currentNode.data);
+    }
+    return out.join(" ");
+  };
+  const nameOf = e => {
+    if (e.closest("[data-private]")) return "Hourly rate";
+    if (e.matches(".card")) return cut(words(e.querySelector("h3") || e), 60);
+    if (e.matches(".pool")) return "Requests list";
+    if (e.matches(".lane")) return cut(words(e.querySelector("h2") || e), 60);
+    if (e.matches("input, select, textarea")) {
+      const before = e.previousElementSibling || (e.parentElement && e.parentElement.previousElementSibling);
+      return cut(e.getAttribute("aria-label") || e.placeholder || e.getAttribute("data-tip") || e.title || (before && words(before)) || "field", 60);
+    }
+    return cut(e.getAttribute("aria-label") || words(e) || e.getAttribute("data-tip") || e.title, 60);
+  };
+  // The nearest thing a person would name: a button or field, else the text itself, else the card or the column.
+  const targetOf = node => {
+    if (!node || !node.closest || !node.closest("#root")) return null;
+    let x = node.closest("button, a, input, select, textarea, [contenteditable=true], h1, h2, h3, [data-private]") || node.closest("svg") || node;
+    while (x && x.parentElement && !nameOf(x)) x = x.parentElement;
+    if (!x || x.matches("#root, .root-shell, [data-win], body, html")) return null;
+    const r = x.getBoundingClientRect();
+    return r.width * r.height > innerWidth * innerHeight * .8 ? null : x;
+  };
+  const whereOf = e => {
+    const wins = [...document.querySelectorAll("[data-win]")];
+    const win = e ? e.closest("[data-win]") : wins[wins.length - 1];
+    const out = [];
+    if (win) { const t = win.querySelector("[data-fbname]"), h2 = win.querySelector("h2"); out.push(t ? t.getAttribute("data-fbname") : cut(h2 ? words(h2) : "Window", 60)); }
+    else if (e && e.closest(".hdr")) out.push("Top bar");
+    else if (e && e.closest(".lane")) {
+      const lane = e.closest(".lane"), card = e.closest(".card");
+      if (lane !== e) out.push(nameOf(lane));
+      if (card && card !== e) out.push(nameOf(card));
+    } else out.push("Board");
+    const name = e ? nameOf(e) : "";
+    if (e && out[out.length - 1] === name) out.pop();
+    out.push(e ? '"' + name + '"' : "Whole screen");
+    return out.join(" > ");
+  };
+
+  /* ---- picking ---- */
+  const start = () => { if (stopPicking || form) return; entry = null; photos = []; pick(null); };
+  function pick(back) {
+    const off = new AbortController();
+    const frame = el("div", { class: "tapbox", "data-fbui": true, hidden: true });
+    const text = el("b", { role: "status", text: "Tap what your feedback is about" });
+    const whole = el("button", { type: "button", class: "all", text: "Whole screen" });
+    const cancel = el("button", { type: "button", text: "Cancel" });
+    const bar = el("div", { class: "tapbar", "data-fbui": true, role: "region", "aria-label": "Give feedback" }, text, whole, cancel);
+    const own = e => !!(e.target.closest && e.target.closest("[data-fbui], #tpLogin"));
+    const on = (n, f) => document.addEventListener(n, f, { capture: true, signal: off.signal, passive: false });
+    const show = t => {
+      frame.hidden = !t;
+      if (!t) return;
+      const r = t.getBoundingClientRect();
+      Object.assign(frame.style, { left: r.left - 3 + "px", top: r.top - 3 + "px", width: r.width + 6 + "px", height: r.height + 6 + "px" });
+    };
+    const stop = () => { off.abort(); bar.remove(); frame.remove(); document.documentElement.classList.remove("tapping"); if (stopPicking === stop) stopPicking = null; };
+    const quit = () => { stop(); if (back) { openForm(back, null); return; } entry = null; photos = []; };
+    let chosen = false;
+    const choose = async t => {
+      if (chosen) return;
+      chosen = true;
+      show(t);
+      text.textContent = "Taking a screenshot…";
+      whole.remove(); cancel.remove();
+      const where = whereOf(t), shot = await screenshot(t);
+      if (stopPicking !== stop) return;
+      stop();
+      photos = photos.filter(p => !p.auto);      // pictures the person added stay
+      if (shot) photos.unshift(shot);
+      photos = photos.slice(0, MAX_PHOTOS);
+      openForm(where, !!shot);
+    };
+    whole.addEventListener("click", () => choose(null));
+    cancel.addEventListener("click", quit);
+    // Nothing behind the tap may react: every press is caught before the board sees it. Scrolling still works.
+    on("click", e => {
+      if (own(e)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      const t = targetOf(e.target);
+      if (t) choose(t);
+    });
+    ["pointerdown", "pointerup", "mousedown", "mouseup", "dblclick", "touchstart", "touchend", "dragstart", "contextmenu"].forEach(n => on(n, e => {
+      if (own(e)) return;
+      e.stopImmediatePropagation();
+      if (n === "mousedown" || n === "dragstart") e.preventDefault();
+    }));
+    on("mouseover", e => { if (!own(e)) e.stopImmediatePropagation(); if (!chosen) show(own(e) ? null : targetOf(e.target)); });
+    on("scroll", () => { if (!chosen) show(null); });
+    on("keydown", e => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); if (!chosen) quit(); return; }
+      if (!own(e) && e.key !== "Tab") { e.preventDefault(); e.stopImmediatePropagation(); }
+    });
+    stopPicking = stop;
+    document.documentElement.classList.add("tapping");
+    document.body.append(frame, bar);
+    whole.focus({ preventScroll: true });
+  }
+
+  /* ---- the screenshot ---- */
+  const loadLibrary = () => library || (library = new Promise((ok, no) => {
+    document.head.append(el("script", { src: LIB, integrity: LIB_HASH, crossorigin: "anonymous", onload: ok,
+      onerror: () => { library = null; no(new Error("screenshot library did not load")); } }));
+  }));
+  // Changes only the copy that is drawn, never the page. Returns where the chosen thing is in that copy.
+  const prepareCopy = doc => {
+    const win = doc.defaultView;
+    doc.head.append(Object.assign(doc.createElement("style"), { textContent:
+      "*,*::before,*::after{animation:none!important;transition:none!important;box-shadow:none!important;text-shadow:none!important}[data-private]{visibility:hidden!important}" }));
+    doc.querySelectorAll("[role=tooltip]").forEach(x => x.remove());
+    // The library draws the text of a field or dropdown too high or too low: show it as a centred box.
+    doc.querySelectorAll("input, select").forEach(x => {
+      const sel = x.tagName === "SELECT", t = sel ? (x.options[x.selectedIndex] || {}).text : x.value || x.placeholder;
+      if (!t || /^(checkbox|radio|file|hidden)$/.test(x.type)) return;
+      const box = doc.createElement("div"), cs = win.getComputedStyle(x);
+      ["position", "top", "left", "right", "bottom", "width", "height", "min-width", "margin", "padding", "border", "border-radius", "box-sizing", "flex",
+       "z-index", "background-color", "color", "font", "letter-spacing"].forEach(p => box.style.setProperty(p, cs.getPropertyValue(p)));
+      if (!sel && !x.value) box.style.opacity = ".6";
+      box.textContent = t;
+      Object.assign(box.style, { display: "flex", alignItems: "center", whiteSpace: "nowrap", overflow: "hidden" });
+      if (x.hasAttribute("data-fbpick")) box.setAttribute("data-fbpick", "");
+      x.replaceWith(box);
+    });
+    const m = doc.querySelector("[data-fbpick]");
+    return m ? m.getBoundingClientRect() : null;
+  };
+  const toJpeg = c => { let q = .78, u = c.toDataURL("image/jpeg", q); while (u.length > MAX_CHARS && q > .3) { q -= .15; u = c.toDataURL("image/jpeg", q); } return u; };
+  const screenshot = target => {
+    const make = async () => {
+      await loadLibrary();
+      if (target) target.setAttribute("data-fbpick", "");
+      const w = innerWidth, hh = innerHeight, scale = Math.min(2, EDGE / Math.max(w, hh));
+      let box = null;
+      const c = await window.html2canvas(document.body, {
+        x: 0, y: 0, width: w, height: hh, windowWidth: w, windowHeight: hh, scale, logging: false, backgroundColor: "#ffffff",
+        ignoreElements: e => e.hasAttribute("data-fbui") || e.tagName === "IFRAME" || e.id === "tpLogin",
+        onclone: d => { box = prepareCopy(d); }
+      });
+      if (box) {                                  // drawn on the finished picture, so nothing can cover it
+        const g = c.getContext("2d"), x0 = Math.max(2, box.left - 3), y0 = Math.max(2, box.top - 3);
+        g.setTransform(scale, 0, 0, scale, 0, 0);
+        g.lineWidth = 3; g.strokeStyle = MARK;
+        g.strokeRect(x0, y0, Math.min(w - 2, box.right + 3) - x0, Math.min(hh - 2, box.bottom + 3) - y0);
+      }
+      return { url: toJpeg(c), auto: true };
+    };
+    return Promise.race([make().catch(e => { console.warn("Screenshot failed: " + (e && e.message)); return null; }), new Promise(r => setTimeout(r, SHOT_MS, null))])
+      .finally(() => { if (target) target.removeAttribute("data-fbpick"); });
+  };
+  const shrink = f => new Promise((ok, no) => {
+    const img = new Image(), url = URL.createObjectURL(f);
+    img.onerror = () => { URL.revokeObjectURL(url); no(new Error("image")); };
+    img.onload = () => {
+      const k = Math.min(1, EDGE / Math.max(img.width, img.height)), c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+      const g = c.getContext("2d");
+      g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      ok({ url: toJpeg(c) });
+    };
+    img.src = url;
+  });
+
+  /* ---- the form ---- */
+  function openForm(where, shot) {              // shot: true = added, false = failed, null = say nothing
+    entry = entry || { kind: "", text: "" };
+    let sending = false, sent = false;
+    const err = el("p", { class: "tap-err", role: "alert" });
+    const say = m => { err.textContent = m; };
+    const file = el("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
+    const close = () => {
+      if (sending) return;
+      if (!sent && entry && entry.text.trim() && !window.confirm("Close and lose your feedback?")) return;
+      shut(); entry = null; photos = [];
+    };
+    const shut = () => { off.abort(); wrap.remove(); form = null; };
+    const head = t => el("div", { class: "tap-head" }, el("h2", { id: "tapTitle", text: t }), el("button", { type: "button", class: "tap-x", "aria-label": "Close", text: "×", onclick: close }));
+    const area = el("textarea", { rows: 3, maxlength: 500, "aria-label": "Your feedback", placeholder: ASK[entry.kind] });
+    area.value = entry.text;
+    area.addEventListener("input", () => { entry.text = area.value; say(""); });
+    const kinds = el("div", { class: "tap-kinds", role: "group", "aria-label": "What is it?" }, ...["Problem", "Idea", "Confusing"].map(k =>
+      el("button", { type: "button", "aria-pressed": String(entry.kind === k), text: k, onclick: e => {
+        entry.kind = k; say("");
+        [...kinds.children].forEach(b => b.setAttribute("aria-pressed", String(b === e.currentTarget)));
+        area.placeholder = ASK[k];
+      } })));
+    const info = el("p", { class: "tap-info", text: shot ? "The screenshot is added. Tap × to leave it out." : shot === false ? "The screenshot did not work this time. You can add a photo." : "" });
+    const pics = el("div", { class: "tap-pics" });
+    const draw = () => pics.replaceChildren(...photos.map((p, i) => el("div", {}, el("img", { src: p.url, alt: p.auto ? "Screenshot" : "Photo" }),
+        el("button", { type: "button", "aria-label": p.auto ? "Remove screenshot" : "Remove photo", text: "×", onclick: () => { photos.splice(i, 1); if (p.auto) info.textContent = ""; say(""); draw(); } }))),
+      ...(photos.length < MAX_PHOTOS ? [el("button", { type: "button", class: "tap-add", text: "+ Add photo", onclick: () => file.click() })] : []));
+    const addFiles = async list => {
+      if (sending || sent) return;
+      say("");
+      for (const f of [...list].filter(x => /^image\//.test(x.type))) {
+        if (photos.length >= MAX_PHOTOS) { say("Up to 3 pictures."); break; }
+        try { photos.push(await shrink(f)); } catch (e) { say("This image could not be read."); }
+      }
+      draw();
+    };
+    file.addEventListener("change", () => { const l = [...file.files]; file.value = ""; addFiles(l); });
+    const send = el("button", { type: "button", class: "tap-send", text: "Send", onclick: () => {
+      if (sending) return;
+      if (!entry.kind) return say("Choose Problem, Idea or Confusing.");
+      if (area.value.trim().length < 3) { say("Please write a few words."); area.focus(); return; }
+      sending = true; say("");
+      const all = [...panel.querySelectorAll("button, textarea")];
+      all.forEach(b => { b.disabled = true; });
+      send.textContent = "Sending…";
+      gs("pb_sendFeedback", { kind: entry.kind, where, text: area.value.trim(), photos: photos.map(p => p.url.split(",")[1]) }).then(r => {
+        if (r && r.full) throw new Error("FULL");
+        sending = false; sent = true;
+        panel.replaceChildren(head("Thank you!"), el("p", { text: r && r.lost ? "Your words were sent, but a picture could not be saved." : "Your feedback was sent." }),
+          el("div", { class: "tap-foot" }, el("button", { type: "button", class: "tap-send", text: "OK", onclick: close })));
+        panel.querySelector(".tap-send").focus();
+      }).catch(e => {
+        sending = false;
+        all.forEach(b => { b.disabled = false; });
+        send.textContent = "Send";
+        say(e && e.message === "FULL" ? "Too many answers this month. Please tell tech support directly." : "Not sent. Check the connection and try again.");
+      });
+    } });
+    const panel = el("div", { class: "tap-form", role: "dialog", "aria-modal": "true", "aria-labelledby": "tapTitle" },
+      head("Give feedback"),
+      el("div", { class: "tap-about" }, el("b", { text: where }), el("button", { type: "button", text: "Pick something else", onclick: () => { shut(); pick(where); } })),
+      kinds, area, info, pics, file, err, el("div", { class: "tap-foot" }, el("span", { text: "We see your name with your feedback." }), send));
+    const wrap = el("div", { class: "tap-wrap", "data-fbui": true }, panel), off = new AbortController();
+    const on = (n, f) => document.addEventListener(n, f, { capture: true, signal: off.signal });
+    on("paste", e => { const l = [...((e.clipboardData && e.clipboardData.files) || [])]; if (l.length) { e.preventDefault(); e.stopImmediatePropagation(); addFiles(l); } });
+    on("keydown", e => {
+      if (e.target.closest && e.target.closest("#tpLogin")) return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(); return; }
+      if (e.key !== "Tab") return;
+      const f = [...panel.querySelectorAll("button:not(:disabled), textarea")], first = f[0], last = f[f.length - 1], cur = document.activeElement;
+      if (!panel.contains(cur)) { e.preventDefault(); first.focus(); }
+      else if (e.shiftKey && cur === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && cur === last) { e.preventDefault(); first.focus(); }
+    });
+    wrap.addEventListener("dragover", e => e.preventDefault());
+    wrap.addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer) addFiles(e.dataTransfer.files); });
+    form = wrap;
+    draw();
+    document.body.append(wrap);
+    (kinds.querySelector("[aria-pressed=true]") || kinds.firstChild).focus({ preventScroll: true });
+  }
+
+  document.head.append(el("style", { text: `
+    .tapping, .tapping * { cursor:pointer !important; }
+    .tapbar { position:fixed; left:0; right:0; bottom:0; z-index:220; display:flex; align-items:center; gap:8px; background:#1F2937; color:#fff;
+              padding:10px 16px calc(10px + env(safe-area-inset-bottom)); font:15px/1.3 ${FONT}; box-shadow:0 -4px 16px rgba(0,0,0,.25); }
+    .tapbar b { flex:1; font-weight:600; }
+    .tapbar button { min-height:44px; flex:none; padding:0 16px; border:1px solid rgba(255,255,255,.6); border-radius:5px; color:#fff; font-size:15px; font-weight:600; }
+    .tapbar .all { background:#fff; border-color:#fff; color:#1F2937; }
+    .tapbox { position:fixed; z-index:219; pointer-events:none; border:3px solid ${MARK}; background:rgba(217,115,13,.14); border-radius:6px; }
+    .tap-wrap { position:fixed; inset:0; z-index:220; display:flex; align-items:center; justify-content:center; padding:16px; background:rgba(0,0,0,.45); font:14px/1.45 ${FONT}; color:${C.text}; }
+    .tap-form { width:100%; max-width:480px; max-height:90vh; overflow:auto; background:#fff; border-radius:6px; padding:14px 16px 16px; }
+    .tap-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+    .tap-head h2 { font-size:18px; font-weight:600; }
+    .tap-x { width:44px; height:44px; margin:-8px -10px -8px 0; font-size:26px; line-height:1; color:${C.muted}; }
+    .tap-about { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 10px; background:${C.lane}; border:1px solid ${C.borderLight}; border-radius:5px; }
+    .tap-about b { flex:1 1 200px; min-width:0; overflow-wrap:anywhere; font-weight:600; font-size:13px; }
+    .tap-about button, .tap-add { min-height:36px; padding:0 12px; border:1px solid ${C.border}; border-radius:5px; background:#fff; font-size:13px; }
+    .tap-kinds { display:flex; gap:8px; margin:12px 0; }
+    .tap-kinds button { flex:1; min-height:44px; border:1px solid ${C.border}; border-radius:5px; background:#fff; font-weight:600; }
+    .tap-kinds [aria-pressed=true] { background:${C.green}; border-color:${C.green}; color:#fff; }
+    .tap-form textarea { width:100%; padding:10px; border:1px solid ${C.border}; border-radius:5px; font-size:16px; resize:vertical; background:#fff; }
+    .tap-info { font-size:13px; color:${C.muted}; margin:6px 0; }
+    .tap-pics { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+    .tap-pics > div { position:relative; }
+    .tap-pics img { display:block; width:120px; height:84px; object-fit:cover; object-position:top; border:1px solid ${C.border}; border-radius:5px; }
+    .tap-pics div button { position:absolute; top:-8px; right:-8px; width:30px; height:30px; border-radius:50%; background:#1F2937; color:#fff; font-size:18px; line-height:1; }
+    .tap-err { min-height:20px; margin:6px 0 0; font-size:13px; color:${C.red}; }
+    .tap-foot { display:flex; align-items:center; justify-content:flex-end; gap:12px; margin-top:6px; }
+    .tap-foot span { flex:1; font-size:12px; color:${C.muted}; }
+    .tap-send { min-height:44px; padding:0 22px; border-radius:5px; background:${C.green}; color:#fff; font-weight:600; }
+    .tap-form button:disabled { opacity:.55; }
+    .tap-form button:focus-visible, .tap-form textarea:focus-visible, .tapbar button:focus-visible { outline:3px solid #1D6FB8; outline-offset:1px; }
+    @media (max-width:700px) { .tap-wrap { align-items:flex-end; padding:0; } .tap-form { max-width:none; border-radius:10px 10px 0 0; padding-bottom:calc(16px + env(safe-area-inset-bottom)); } }` }));
+  return { start, busy: () => !!(stopPicking || form) };
+})();
+
+/** Small button next to the close button of every window, so a window can be pointed at too. */
+const withTapButton = closeBtn => h("div", { style: { display: "flex", alignItems: "center", gap: 10, flex: "none" } },
+  h("button", { type: "button", className: "btn", onClick: () => tapFeedback.start(), "aria-label": "Give feedback about the board",
+                title: "Give feedback about the board: tap the thing you mean", style: { padding: "5px 7px", color: "#555" } },
+    h(TapIcon, { style: { width: 14, height: 14 } })),
+  closeBtn);
 
 function TicketCard({ p, notif, isRunning, rate, dragging, onQuickRequest, onAddToProject, onDragStart, onDragEnd, onOpen }) {
   const tint = PRIORITY_CARD[p.priority] || PRIORITY_CARD[""];
@@ -1233,7 +1555,7 @@ function TimeWorked({ p, isRunning, runningStart, rate, onEditRate, onStartTimer
       (rate > 0 && combined > 0) ? h("div", {
         style: { fontSize: 12, color: C.muted, marginTop: 2 }
       },
-        fmtHours(combined), " × ", fmtMoney(rate), "/h = ",
+        h("span", { "data-private": "" }, fmtHours(combined), " × ", fmtMoney(rate), "/h = "),
         h("b", { style: { color: C.greenDark } }, fmtMoney(value)),
         onEditRate ? h("button", {
           onClick: onEditRate, title: "Change the hourly rate",
@@ -1334,6 +1656,7 @@ function TicketModal({ p, isRunning, runningStart, rate, owners, projects, onEdi
         h("div", { style: { minWidth: 0 } },
           h("div", { style: { fontSize: 11, textTransform: "uppercase", letterSpacing: ".04em", color: C.muted } },
             "Tech Support ticket"),
+          h("span", { "data-fbname": `Ticket "${p.project}"`, hidden: true }),
           h("h2", { style: { fontSize: 18, fontWeight: 500, overflow: "hidden",
                              textOverflow: "ellipsis", whiteSpace: "nowrap" } }, p.project)
         ),
@@ -1344,7 +1667,7 @@ function TicketModal({ p, isRunning, runningStart, rate, owners, projects, onEdi
             style: { padding: "5px 10px", fontSize: 12, color: C.greenText, display: "flex",
                      alignItems: "center", gap: 5, opacity: busy ? .5 : 1 }
           }, h(Check, { style: { width: 13, height: 13 } }), "Mark done"),
-          h("button", { onClick: tryClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } }))
+          withTapButton(h("button", { onClick: tryClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } })))
         )
       ),
 
@@ -1360,7 +1683,7 @@ function TicketModal({ p, isRunning, runningStart, rate, owners, projects, onEdi
           h("div", { style: { fontSize: 16, fontWeight: 600, color: isRunning ? C.greenDark : "#444" } },
             combined ? fmtMinutes(combined) || "under a minute" : "Nothing logged yet"),
           (rate > 0 && combined > 0) ? h("div", { style: { fontSize: 12, color: C.muted, marginTop: 2 } },
-            fmtHours(combined), " × ", fmtMoney(rate), "/h = ",
+            h("span", { "data-private": "" }, fmtHours(combined), " × ", fmtMoney(rate), "/h = "),
             h("b", { style: { color: C.greenDark } }, fmtMoney(value)),
             onEditRate ? h("button", { onClick: onEditRate, style: { marginLeft: 6, color: C.muted, textDecoration: "underline", fontSize: 11 } }, "edit rate") : null
           ) : p.spent ? h("div", { style: { fontSize: 12, color: C.muted, marginTop: 2 } },
@@ -2470,7 +2793,7 @@ function QuickRequestModal({ p, onClose, onPosted, people }) {
         h("h2", {
           style: { fontSize: 15, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
         }, `Add request — ${p.project}`),
-        h("button", { onClick: tryClose, title: "Close" }, h(X, { style: { width: 18, height: 18 } }))
+        withTapButton(h("button", { onClick: tryClose, title: "Close" }, h(X, { style: { width: 18, height: 18 } })))
       ),
       h("div", { style: { padding: 16 } },
         h(RichComposer, {
@@ -3223,6 +3546,7 @@ function DetailModal({ p, fb, onOpenFeedback, owners, lanes, entities, isRunning
     },
       h("div", { style: { padding: "12px 16px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between" } },
         h("h2", { style: { fontSize: 18, fontWeight: 500 } }, "Edit project"),
+        h("span", { "data-fbname": `Project "${p.project}"`, hidden: true }),
         // One click to the feedback of the app that belongs to this project (tab "Feedback Apps").
         fb ? h("button", {
           type: "button", className: "btn", onClick: () => onOpenFeedback(fb.app),
@@ -3230,7 +3554,7 @@ function DetailModal({ p, fb, onOpenFeedback, owners, lanes, entities, isRunning
           style: { marginLeft: "auto", marginRight: 12, padding: "4px 10px", fontSize: 13, color: C.greenText, display: "flex", alignItems: "center", gap: 6 }
         }, h(MessageCircle, { style: { width: 14, height: 14 } }), "Feedback",
            h("span", { style: { color: C.muted } }, fbNum(fb.n) + (fb.avgQ1 ? " \u00b7 \u2605 " + fb.avgQ1.toFixed(1) : ""))) : null,
-        h("button", { onClick: tryClose, title: "Close without saving" }, h(X, { style: { width: 20, height: 20 } }))
+        withTapButton(h("button", { onClick: tryClose, title: "Close without saving" }, h(X, { style: { width: 20, height: 20 } })))
       ),
       h(TimeWorked, { p, isRunning, runningStart, rate, onEditRate, onStartTimer, onStopTimer, busy }),
       h("div", { style: { padding: 16, overflow: "auto", flex: 1 } },
@@ -3409,7 +3733,7 @@ function AddTicketModal({ owners, projects, onClose, onAdd, busy }) {
     },
       h("div", { style: { padding: "12px 16px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between" } },
         h("h2", { style: { fontSize: 18, fontWeight: 500 } }, "New support request"),
-        h("button", { onClick: tryClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } }))
+        withTapButton(h("button", { onClick: tryClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } })))
       ),
       h("div", { style: { padding: "8px 16px 2px", fontSize: 12, color: C.muted } },
         "For a request that came in by phone or in person, not email."),
@@ -3503,7 +3827,7 @@ function AddModal({ owners, lanes, entities, onClose, onAdd, busy, knownPeople, 
     },
       h("div", { style: { padding: "12px 16px", borderBottom: `1px solid ${C.border}`, display: "flex", alignItems: "center", justifyContent: "space-between" } },
         h("h2", { style: { fontSize: 18, fontWeight: 500 } }, "New project"),
-        h("button", { onClick: tryClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } }))
+        withTapButton(h("button", { onClick: tryClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } })))
       ),
       h("div", { style: { padding: 16 } },
         h("div", { style: { marginBottom: 12 } }, label("Project"),
@@ -3569,14 +3893,15 @@ function RateModal({ rate, onClose, onSave, busy }) {
     ...backdrop(onClose)
   },
     h("div", {
+      "data-private": "",
       style: { background: "#fff", borderRadius: 4, boxShadow: "0 20px 25px -5px rgba(0,0,0,.1)",
                width: "100%", maxWidth: 440 }
     },
       h("div", { style: { padding: "12px 16px", borderBottom: `1px solid ${C.border}`,
                           display: "flex", alignItems: "center", justifyContent: "space-between" } },
         h("h2", { style: { fontSize: 18, fontWeight: 500 } }, "Hourly rate"),
-        h("button", { onClick: onClose, title: "Close without saving" },
-          h(X, { style: { width: 20, height: 20 } }))
+        withTapButton(h("button", { onClick: onClose, title: "Close without saving" },
+          h(X, { style: { width: 20, height: 20 } })))
       ),
 
       h("div", { style: { padding: 16 } },
@@ -3661,7 +3986,7 @@ function ArchiveModal({ items, onClose, onRestore, busy }) {
                           display: "flex", alignItems: "center", justifyContent: "space-between" } },
         h("h2", { style: { fontSize: 18, fontWeight: 500, display: "flex", alignItems: "center", gap: 8 } },
           h(Archive, { style: { width: 17, height: 17, color: C.muted } }), "Archived projects"),
-        h("button", { onClick: onClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } }))
+        withTapButton(h("button", { onClick: onClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } })))
       ),
 
       h("div", { style: { padding: "8px 16px", borderBottom: `1px solid ${C.borderLight}`,
@@ -3836,7 +4161,7 @@ function BigModal({ title, icon, onClose, toolbar, children }) {
                           display: "flex", alignItems: "center", justifyContent: "space-between" } },
         h("h2", { style: { fontSize: 18, fontWeight: 500, display: "flex", alignItems: "center", gap: 8 } },
           icon, title),
-        h("button", { onClick: onClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } }))
+        withTapButton(h("button", { onClick: onClose, title: "Close" }, h(X, { style: { width: 20, height: 20 } })))
       ),
       toolbar ? h("div", { style: { padding: "8px 16px", borderBottom: `1px solid ${C.borderLight}`,
                                     background: C.band, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } }, toolbar) : null,
@@ -3891,8 +4216,6 @@ function SearchBox({ value, onChange, placeholder }) {
 }
 
 function HelpModal({ onClose, onFeedback }) {
-  const [fbBusy, setFbBusy] = useState(false);
-  const [fbErr, setFbErr] = useState("");
   const sections = [
     ["How fast requests get done", [
       "Emergency: handled as soon as possible. When something is set to Emergency, an email is sent to tech support automatically.",
@@ -3941,11 +4264,9 @@ function HelpModal({ onClose, onFeedback }) {
   return h(BigModal, { title: "How to use this board", icon: h(HelpCircle, { style: { width: 18, height: 18, color: C.muted } }), onClose },
     onFeedback ? h("div", { key: "fb", style: { display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 14, padding: "8px 10px", background: "#F4F9EE", border: "1px solid #B9D3A0", borderRadius: 4 } },
       h("div", { style: { flex: 1, minWidth: 180, fontSize: 13, color: "#333", lineHeight: 1.4 } },
-        "How is the board working for you? Tell us in about 15 seconds."),
-      h("button", { type: "button", disabled: fbBusy,
-        onClick: () => { setFbBusy(true); setFbErr(""); Promise.resolve(onFeedback()).then(ok => { if (ok === false) { setFbBusy(false); setFbErr("Could not open the feedback form. Try again."); } }); },
-        style: { padding: "7px 12px", fontSize: 13, fontWeight: 600, color: "#fff", background: C.green, border: `1px solid ${C.greenDark}`, borderRadius: 4, opacity: fbBusy ? .6 : 1 } }, "Leave feedback"),
-      fbErr ? h("div", { role: "alert", style: { width: "100%", fontSize: 12, color: C.red } }, fbErr) : null) : null,
+        "Something wrong, confusing, or an idea? Tap the thing you mean and write a line. The screenshot is made by itself."),
+      h("button", { type: "button", onClick: onFeedback,
+        style: { padding: "7px 12px", fontSize: 13, fontWeight: 600, color: "#fff", background: C.green, border: `1px solid ${C.greenDark}`, borderRadius: 4 } }, "Give feedback")) : null,
     sections.map(([head, paras]) => h("div", { key: head, style: { marginBottom: 14 } },
       h("div", { style: { fontSize: 14, fontWeight: 600, color: C.greenText, marginBottom: 4 } }, head),
       paras.map((t, i) => h("p", { key: i, style: { fontSize: 13, lineHeight: 1.5, color: "#333", margin: "0 0 5px" } }, t))
@@ -4386,7 +4707,7 @@ function fbDismissed(cfg) {
 }
 function fbAnswered() { lsSet(FB_LAST, String(Date.now())); lsSet(FB_DISMISS, "0"); lsSet(FB_SNOOZE, "0"); }
 
-function FeedbackPopup({ cfg, onClose, manual }) {
+function FeedbackPopup({ cfg, onClose }) {
   const [step, setStep] = useState(0);        // 0 = question 1, 1 = question 2, 2 = open question, 3 = thank you
   const [seg, setSeg] = useState("");
   const [a, setA] = useState({ q1: 0, q1n: "", q2: 0, q2n: "", q3: "" });
@@ -4411,12 +4732,12 @@ function FeedbackPopup({ cfg, onClose, manual }) {
   // (it would otherwise fall to the page), and let Escape close it from anywhere.
   useEffect(() => { if (step > 0 && card.current) card.current.focus(); }, [step]);
   useEffect(() => {
-    const esc = e => { if (e.key === "Escape") { if (step === 3) onClose(); else { if (!manual) fbDismissed(cfg); onClose(); } } };
+    const esc = e => { if (e.key === "Escape") { if (step === 3) onClose(); else { fbDismissed(cfg); onClose(); } } };
     document.addEventListener("keydown", esc);
     return () => document.removeEventListener("keydown", esc);
   }, [step]);
 
-  const dismiss = () => { if (!manual) fbDismissed(cfg); onClose(); };   // opened by hand from the ? help: closing it must not delay the automatic one
+  const dismiss = () => { fbDismissed(cfg); onClose(); };
   const send = () => {
     if (sending || !anyAnswer) return;
     setSending(true); setErr("");
@@ -4543,17 +4864,8 @@ function ProjectBoard() {
   // card if the person is eligible and the board is calm (nothing open, loaded,
   // no unsent changes, no error). See FeedbackPopup above.
   const [fbCfg, setFbCfg] = useState(null);
-  const [fbManual, setFbManual] = useState(false);
-  // "Leave feedback" in the ? help window: opens the same card at once, on request.
-  const openFeedbackByHand = () => {
-    if (!fbConfigPromise) fbConfigPromise = gs("pb_getFeedbackConfig").catch(() => { fbConfigPromise = null; return null; });
-    return fbConfigPromise.then(cfg => {
-      if (!cfg || !cfg.q1 || !cfg.q2 || !cfg.q3 || !cfg.segment || !cfg.scale) return false;
-      fbShownThisSession = true;
-      setShowHelp(false); setFbManual(true); setFbCfg(cfg);
-      return true;
-    });
-  };
+  // "Give feedback" in the ? help window: closes the help, then the person taps the thing.
+  const openFeedbackByHand = () => { setShowHelp(false); setTimeout(() => tapFeedback.start(), 60); };
   const anyOpen = !!(detail || adding || ticketTarget || ticketDoneFor || showArchive || showHelp || showTickArchive ||
                      showProgress || showFeedback !== null || showRate || addingTicket || quickRequestFor);
   const fbRef = useRef({ wasOpen: false, timer: 0, pending: false });
@@ -4575,7 +4887,7 @@ function ProjectBoard() {
       if (!cfg || !cfg.q1 || !cfg.q2 || !cfg.q3 || !cfg.segment || !cfg.scale || fbShownThisSession || !fbEligible(cfg)) return;
       s.timer = setTimeout(() => {
         s.timer = 0;
-        if (fbShownThisSession || !calmRef.current) return;
+        if (fbShownThisSession || !calmRef.current || tapFeedback.busy()) return;
         fbShownThisSession = true;
         setFbCfg(cfg);
       }, cfg.delayMs);
@@ -4989,7 +5301,7 @@ function ProjectBoard() {
       }, h(RefreshCw, { className: status === "loading" ? "spin" : "", style: { width: 14, height: 14 } })),
 
       board.canRate ? h("button", {
-        className: "btn", onClick: () => setShowRate(true),
+        className: "btn", onClick: () => setShowRate(true), "data-private": "",
         title: board.rate
           ? `Every hour logged is valued at ${fmtMoney(board.rate)}. Click to change it.`
           : "Set an hourly rate to see what your logged time is worth.",
@@ -4997,6 +5309,7 @@ function ProjectBoard() {
       }, h(DollarSign, { style: { width: 14, height: 14 } }),
         board.rate ? `${fmtMoney(board.rate)}/h` : "Set rate"
       ) : board.rate > 0 ? h("span", {
+        "data-private": "",
         title: `Every hour logged is valued at ${fmtMoney(board.rate)}.`,
         style: { fontSize: 12, whiteSpace: "nowrap", color: "#fff" }
       }, `${fmtMoney(board.rate)}/h`) : null,
@@ -5051,6 +5364,12 @@ function ProjectBoard() {
         title: "Open the Projects tab in Google Sheets — the data behind this board.",
         style: { padding: "4px 10px", fontSize: 12, display: "flex", alignItems: "center", gap: 6, color: "#555" }
       }, h(ExternalLink, { style: { width: 14, height: 14 } }), "Data source"),
+
+      h("button", {
+        className: "btn", onClick: () => tapFeedback.start(),
+        title: "Something wrong, confusing, or an idea for this board? Tap the thing you mean.",
+        style: { padding: "4px 10px", fontSize: 12, display: "flex", alignItems: "center", gap: 6, color: "#555" }
+      }, h(TapIcon, { style: { width: 14, height: 14 } }), "Give feedback"),
 
       h("button", {
         className: "btn", onClick: () => setShowHelp(true),
@@ -5415,7 +5734,7 @@ function ProjectBoard() {
       onPosted: () => load(true),
       people: board.knownPeople || []
     }) : null,
-    fbCfg ? h(FeedbackPopup, { cfg: fbCfg, manual: fbManual, onClose: () => { setFbCfg(null); setFbManual(false); } }) : null
+    fbCfg ? h(FeedbackPopup, { cfg: fbCfg, onClose: () => setFbCfg(null) }) : null
   );
 }
 
